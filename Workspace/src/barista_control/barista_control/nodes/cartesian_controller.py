@@ -1,436 +1,389 @@
+"""Planned Cartesian motion with joint-space trajectory tracking."""
+
+import time
 
 import numpy as np
 import rclpy
+
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped
+from rclpy.qos import qos_profile_sensor_data
+
 from sensor_msgs.msg import JointState
+from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Float64MultiArray
+
 from barista_control.model import ur5_params as P
-from barista_control.model.kinematics import forward_kinematics, jacobian
+from barista_control.model.kinematics import (
+    forward_kinematics,
+    jacobian,
+)
+from barista_control.planning.cartesian_planner import (
+    plan_cartesian,
+    check_configuration,
+)
 
 
 class CartesianController(Node):
+
     def __init__(self):
-        super().__init__('cartesian_controller')
+        super().__init__("cartesian_controller")
 
-        # -----------------------------
-        # Controller parameters
-        # -----------------------------
-        self.declare_parameter('kp', 1.0)
-        self.declare_parameter('damping', 0.05)
-        self.declare_parameter('control_rate', 50.0)
-        self.declare_parameter('max_joint_speed', 0.3)
-        self.declare_parameter('max_cartesian_speed', 0.1)
-        self.declare_parameter('position_tolerance', 0.01)
-        self.declare_parameter('joint_limit_margin', 0.1)
-        self.declare_parameter('joint_state_timeout', 0.5)
-        self.declare_parameter('target_timeout', 30.0)
+        defaults = {
+            "kp": 2.0,
+            "rate": 50.0,
+            "max_joint_speed": 0.3,
+            "max_joint_acceleration": 0.5,
+            "max_cartesian_speed": 0.1,
+            "position_tolerance": 0.002,
+            "joint_tolerance": 0.005,
+            "joint_state_timeout": 3.0,
+            "target_timeout": 120.0,
+            "trajectory_log_file": "trajectory_log.txt",
+        }
 
-        # Trajectory logging parameter
-        self.declare_parameter(
-            'trajectory_log_file',
-            'trajectory_log.txt'
-        )
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
 
         self.q = None
-        self.joint_state_time = None
-        self.target = None
-        self.target_time = None
-        self.reached = False
-        self.last_warning = None
+        self.qd = None
+        self.state_time = None
+        self.plan = None
+        self.start_time = None
+        self.last_control_time = None
+        self.last_command = np.zeros(P.N_JOINTS)
+        self.log_file = None
 
-        self.trajectory_file = None
-        self.trajectory_start_time = None
+        self.command_pub = self.create_publisher(
+            Float64MultiArray,
+            "/forward_velocity_controller/commands",
+            10,
+        )
 
         self.create_subscription(
             JointState,
-            '/joint_states',
+            "/joint_states",
             self.on_joint_state,
-            10
+            qos_profile_sensor_data,
         )
 
         self.create_subscription(
             PoseStamped,
-            '/cartesian_target',
+            "/cartesian_target",
             self.on_target,
-            10
+            10,
         )
 
-        self.command_pub = self.create_publisher(
-            Float64MultiArray,
-            '/forward_velocity_controller/commands',
-            10
-        )
-
-        rate = float(self.get_parameter('control_rate').value)
-
-        if rate <= 0:
-            raise ValueError('control_rate must be positive')
-
-        self.create_timer(
-            1.0 / rate,
-            self.control_step
+        self.timer = self.create_timer(
+            1.0 / self.param("rate"),
+            self.control_loop,
         )
 
         self.get_logger().info(
-            'Cartesian position controller ready (simulation only).'
+            "Planned Cartesian Controller ready."
         )
 
-        self.get_logger().info(
-            'Trajectory logging enabled.'
-        )
+    def param(self, name):
+        return self.get_parameter(name).value
 
-
-    def now_seconds(self):
+    def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def warn_throttled(self, message):
-        now = self.now_seconds()
-
-        if (
-            self.last_warning is None
-            or now - self.last_warning >= 2.0
-        ):
-            self.get_logger().warn(message)
-            self.last_warning = now
-
-
     def on_joint_state(self, msg):
-        indices = {
-            name: i
-            for i, name in enumerate(msg.name)
-        }
-
-        if not all(
-            name in indices
-            for name in P.JOINT_NAMES
-        ):
-            return
-
-        if len(msg.position) < len(msg.name):
-            return
-
-        q = np.array(
-            [
-                msg.position[indices[name]]
+        try:
+            indices = [
+                msg.name.index(name)
                 for name in P.JOINT_NAMES
-            ],
-            dtype=float
-        )
+            ]
 
-        if not np.all(np.isfinite(q)):
+            q = np.array([
+                msg.position[i] for i in indices
+            ], dtype=float)
+
+            qd = np.array([
+                msg.velocity[i] for i in indices
+            ], dtype=float)
+
+        except (ValueError, IndexError):
+            return
+
+        if not (
+            np.all(np.isfinite(q))
+            and np.all(np.isfinite(qd))
+        ):
             return
 
         self.q = q
-        self.joint_state_time = self.now_seconds()
+        self.qd = qd
+        self.state_time = self.now()
 
-    def on_target(self, msg):
-        if msg.header.frame_id != 'base':
-            self.get_logger().error(
-                "Target frame must be 'base'; target ignored."
-            )
-            return
+    def state_is_fresh(self):
+        if self.q is None or self.state_time is None:
+            return False
 
-        p = msg.pose.position
+        age = self.now() - self.state_time
 
-        target = np.array(
-            [p.x, p.y, p.z],
-            dtype=float
+        return (
+            0.0 <= age
+            <= self.param("joint_state_timeout")
         )
 
-        if not np.all(np.isfinite(target)):
-            self.get_logger().error(
-                'Non-finite target; ignored.'
-            )
-            return
-
-        self.target = target
-        self.target_time = self.now_seconds()
-        self.reached = False
-
-        self.get_logger().info(
-            f'New target [m]: {target.tolist()}'
-        )
-
-
-    def send_velocity(self, velocity):
+    def publish_velocity(self, velocity):
         msg = Float64MultiArray()
-
-        msg.data = [
-            float(x)
-            for x in velocity
-        ]
+        msg.data = np.asarray(
+            velocity, dtype=float
+        ).tolist()
 
         self.command_pub.publish(msg)
 
     def stop(self):
-        self.send_velocity(
-            np.zeros(P.N_JOINTS)
-        )
+        self.last_command = np.zeros(P.N_JOINTS)
+        self.publish_velocity(self.last_command)
 
+    def close_log(self):
+        if self.log_file is not None:
+            self.log_file.close()
+            self.log_file = None
 
-    def log_trajectory(self, p_current):
-        if self.trajectory_file is None:
+    def finish(self, message):
+        self.stop()
+        self.plan = None
+        self.close_log()
+        self.get_logger().info(message)
 
-            filename = str(
-                self.get_parameter(
-                    'trajectory_log_file'
-                ).value
+    def on_target(self, msg):
+
+        if msg.header.frame_id != "base":
+            self.get_logger().warning(
+                "Target frame must be base."
             )
-
-            self.trajectory_file = open(
-                filename,
-                'w',
-                buffering=1
-            )
-
-            self.trajectory_file.write(
-                'time_s,x_m,y_m,z_m\n'
-            )
-
-            self.trajectory_start_time = (
-                self.now_seconds()
-            )
-
-            self.get_logger().info(
-                f'Trajectory logging started: {filename}'
-            )
-
-        t = (
-            self.now_seconds()
-            - self.trajectory_start_time
-        )
-
-        self.trajectory_file.write(
-            f'{t:.6f},'
-            f'{p_current[0]:.6f},'
-            f'{p_current[1]:.6f},'
-            f'{p_current[2]:.6f}\n'
-        )
-
-    def close_trajectory_file(self):
-        if self.trajectory_file is not None:
-
-            self.trajectory_file.close()
-            self.trajectory_file = None
-
-            self.get_logger().info(
-                'Trajectory log file saved and closed.'
-            )
-
-
-    def control_step(self):
-
-        now = self.now_seconds()
-
-        if (
-            self.q is None
-            or self.joint_state_time is None
-        ):
-            self.stop()
             return
 
-        if (
-            now - self.joint_state_time
-            > float(
-                self.get_parameter(
-                    'joint_state_timeout'
-                ).value
+        if not self.state_is_fresh():
+            self.get_logger().warning(
+                "No fresh joint state. Target rejected."
             )
-        ):
-            self.stop()
+            return
 
-            self.warn_throttled(
-                'Joint states are stale; sending zero velocities.'
+        if self.plan is not None:
+            self.get_logger().warning(
+                "Motion in progress. New target rejected."
             )
-
             return
 
-        if (
-            self.target is None
-            or self.target_time is None
-        ):
-            self.stop()
-            return
-
-        if (
-            now - self.target_time
-            > float(
-                self.get_parameter(
-                    'target_timeout'
-                ).value
+        if np.max(np.abs(self.qd)) > 0.02:
+            self.get_logger().warning(
+                "Robot is not stationary. Target rejected."
             )
-        ):
-            self.stop()
+            return
 
-            self.warn_throttled(
-                'Target expired; sending zero velocities.'
+        target = np.array([
+            msg.pose.position.x,
+            msg.pose.position.y,
+            msg.pose.position.z,
+        ], dtype=float)
+
+        self.stop()
+
+        start = time.perf_counter()
+
+        plan, reason = plan_cartesian(
+            target,
+            self.q.copy(),
+            max_joint_speed=self.param(
+                "max_joint_speed"
+            ),
+            max_joint_acceleration=self.param(
+                "max_joint_acceleration"
+            ),
+            max_cartesian_speed=self.param(
+                "max_cartesian_speed"
+            ),
+        )
+
+        planning_time = time.perf_counter() - start
+
+        if plan is None:
+            self.get_logger().warning(
+                f"Target rejected: {reason}"
             )
-
             return
 
-        q = self.q.copy()
-
-        margin = float(
-            self.get_parameter(
-                'joint_limit_margin'
-            ).value
-        )
-
-        q_min = (
-            np.asarray(P.Q_MIN, dtype=float)
-            + margin
-        )
-
-        q_max = (
-            np.asarray(P.Q_MAX, dtype=float)
-            - margin
-        )
-
-        if (
-            np.any(q < q_min)
-            or np.any(q > q_max)
-        ):
-            self.stop()
-
-            self.warn_throttled(
-                'Joint outside configured safety margin; stopped.'
+        if plan.duration >= self.param("target_timeout"):
+            self.get_logger().warning(
+                "Planned duration exceeds target timeout."
             )
-
             return
-
-        p_current = forward_kinematics(q)[:3, 3]
-
-        self.log_trajectory(p_current)
-
-        error = self.target - p_current
-
-        distance = float(
-            np.linalg.norm(error)
-        )
-
-        if not np.isfinite(distance):
-            self.stop()
-            return
-
-        if distance <= float(
-            self.get_parameter(
-                'position_tolerance'
-            ).value
-        ):
-            self.stop()
-
-            if not self.reached:
-
-                self.get_logger().info(
-                    f'Target reached '
-                    f'(position error {distance:.4f} m).'
-                )
-
-                self.reached = True
-
-            return
-
-        self.reached = False
-
-        v_des = (
-            float(
-                self.get_parameter('kp').value
-            )
-            * error
-        )
-
-        max_cart = float(
-            self.get_parameter(
-                'max_cartesian_speed'
-            ).value
-        )
-
-        if max_cart <= 0:
-            self.stop()
-            return
-
-        v_norm = float(
-            np.linalg.norm(v_des)
-        )
-
-        if v_norm > max_cart:
-            v_des *= max_cart / v_norm
-
-        Jv = jacobian(q)[:3, :]
-
-        damping = float(
-            self.get_parameter(
-                'damping'
-            ).value
-        )
-
-        if damping <= 0:
-            self.stop()
-
-            self.warn_throttled(
-                'Damping must be positive.'
-            )
-
-            return
-
-        A = (
-            Jv @ Jv.T
-            + damping ** 2 * np.eye(3)
-        )
 
         try:
-            q_dot = (
-                Jv.T
-                @ np.linalg.solve(A, v_des)
+            self.close_log()
+
+            self.log_file = open(
+                self.param("trajectory_log_file"),
+                "w",
+                buffering=1,
             )
 
-        except np.linalg.LinAlgError:
-            self.stop()
-
-            self.warn_throttled(
-                'Jacobian solve failed.'
+            self.log_file.write(
+                "time_s,x_m,y_m,z_m\n"
             )
 
+        except OSError as exc:
+            self.get_logger().error(
+                f"Cannot open trajectory log: {exc}"
+            )
             return
 
-        max_joint = float(
-            self.get_parameter(
-                'max_joint_speed'
-            ).value
+        self.plan = plan
+        self.start_time = self.now()
+        self.last_control_time = self.start_time
+        self.last_command = np.zeros(P.N_JOINTS)
+
+        self.get_logger().info(reason)
+
+        self.get_logger().info(
+            f"Planning time: {planning_time:.6f} s | "
+            f"Planned duration: {plan.duration:.4f} s | "
+            f"Path length: {plan.path_length:.4f} m"
         )
+
+    def control_loop(self):
+
+        if self.plan is None:
+            self.stop()
+            return
+
+        if not self.state_is_fresh():
+            self.finish(
+                "Motion aborted: stale joint states."
+            )
+            return
+
+        now = self.now()
+        elapsed = now - self.start_time
+
+        if elapsed < 0.0:
+            self.finish(
+                "Motion aborted: simulation clock reset."
+            )
+            return
+
+        if elapsed > self.param("target_timeout"):
+            self.finish(
+                "Motion aborted: target timeout."
+            )
+            return
+
+        if not check_configuration(self.q):
+            self.finish(
+                "Motion aborted: configuration check failed."
+            )
+            return
+
+        dt = now - self.last_control_time
+
+        if dt <= 0.0:
+            return
+
+        self.last_control_time = now
+
+        position = forward_kinematics(self.q)[:3, 3]
+
+        if self.log_file is not None:
+            self.log_file.write(
+                f"{elapsed:.6f},"
+                f"{position[0]:.9f},"
+                f"{position[1]:.9f},"
+                f"{position[2]:.9f}\n"
+            )
+
+        q_ref, qd_ref, _ = self.plan.spline.sample(
+            min(elapsed, self.plan.duration)
+        )
+
+        position_error = np.linalg.norm(
+            self.plan.target - position
+        )
+
+        joint_error = np.max(np.abs(
+            self.plan.q_goal - self.q
+        ))
 
         if (
-            max_joint <= 0
-            or not np.all(np.isfinite(q_dot))
+            elapsed >= self.plan.duration
+            and position_error
+                <= self.param("position_tolerance")
+            and joint_error
+                <= self.param("joint_tolerance")
+            and np.max(np.abs(self.qd)) <= 0.02
         ):
-            self.stop()
+            self.finish(
+                f"Target reached | "
+                f"Position error: {position_error:.6f} m | "
+                f"Execution time: {elapsed:.4f} s"
+            )
             return
 
-        q_dot = np.clip(
-            q_dot,
-            -max_joint,
-            max_joint
+        # Feedforward + proportional tracking.
+        command = (
+            qd_ref
+            + self.param("kp") * (q_ref - self.q)
         )
 
-        q_dot[
-            (q >= q_max)
-            & (q_dot > 0)
-        ] = 0.0
+        # Joint velocity constraint.
+        max_speed = self.param("max_joint_speed")
 
-        q_dot[
-            (q <= q_min)
-            & (q_dot < 0)
-        ] = 0.0
+        command = np.clip(
+            command, -max_speed, max_speed
+        )
 
-        self.send_velocity(q_dot)
+        # Command acceleration constraint.
+        max_delta = (
+            self.param("max_joint_acceleration")
+            * min(dt, 1.0 / self.param("rate"))
+        )
 
+        command = self.last_command + np.clip(
+            command - self.last_command,
+            -max_delta,
+            max_delta,
+        )
+
+        # Estimated instantaneous Cartesian speed.
+        cartesian_speed = np.linalg.norm(
+            jacobian(self.q)[:3, :] @ command
+        )
+
+        max_cartesian = self.param(
+            "max_cartesian_speed"
+        )
+
+        if cartesian_speed > max_cartesian:
+            command *= max_cartesian / cartesian_speed
+
+        # Screen a short predicted configuration.
+        predicted_q = self.q + command * max(
+            0.1, dt
+        )
+
+        if not check_configuration(predicted_q):
+            self.finish(
+                "Motion aborted: predicted configuration "
+                "failed screening."
+            )
+            return
+
+        if not np.all(np.isfinite(command)):
+            self.finish(
+                "Motion aborted: invalid velocity command."
+            )
+            return
+
+        self.last_command = command.copy()
+        self.publish_velocity(command)
 
 
 def main(args=None):
-
     rclpy.init(args=args)
-
     node = CartesianController()
 
     try:
@@ -440,15 +393,13 @@ def main(args=None):
         pass
 
     finally:
+        if rclpy.ok():
+            node.stop()
 
-        node.stop()
-
-        node.close_trajectory_file()
-
+        node.close_log()
         node.destroy_node()
         rclpy.try_shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-
