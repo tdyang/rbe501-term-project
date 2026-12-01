@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>barista_liquid_gz</name>
+  <version>0.0.1</version>
+  <description>Liquid pour simulation: Gazebo wrench/marker shim plus launch for the liquid, estimator and vision nodes.</description>
+  <maintainer email="selmansouri@wpi.com">RBE501 Barista Team</maintainer>
+  <license>TODO</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>gz_sim_vendor</depend>
+  <depend>gz_plugin_vendor</depend>
+
+  <exec_depend>barista_gazebo</exec_depend>
+  <exec_depend>barista_control</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
+  <exec_depend>ros_gz_sim</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

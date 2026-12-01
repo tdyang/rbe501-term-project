@@ -1,0 +1,40 @@
+<launch>
+  <!-- barista_sim.launch.xml plus the liquid pour, liquid estimator and vision nodes.
+       ros2 launch barista_liquid_gz barista_liquid.launch.xml [dynamic:=true] [initial_liquid:=0.3] -->
+  <arg name="dynamic" default="false"/>
+  <arg name="initial_liquid" default="0.3"/>
+  <arg name="vision" default="true"/>
+  <!-- rviz2 costs several CPU cores and is not needed here -->
+  <arg name="rviz" default="false"/>
+
+  <!-- must be set before Gazebo starts so it finds the shim -->
+  <set_env name="GZ_SIM_SYSTEM_PLUGIN_PATH"
+           value="$(find-pkg-prefix barista_liquid_gz)/lib:$(env GZ_SIM_SYSTEM_PLUGIN_PATH '')"/>
+
+  <include file="$(find-pkg-share barista_gazebo)/launch/barista_sim.launch.xml">
+    <arg name="dynamic" value="$(var dynamic)"/>
+    <arg name="launch_rviz" value="$(var rviz)"/>
+  </include>
+
+  <node pkg="ros_gz_sim" exec="create" output="screen"
+        args="-file $(find-pkg-share barista_liquid_gz)/models/liquid_system/model.sdf -name liquid_system"/>
+
+  <node pkg="ros_gz_bridge" exec="parameter_bridge" name="liquid_bridge" output="screen">
+    <param name="config_file" value="$(find-pkg-share barista_liquid_gz)/config/liquid_bridge.yaml"/>
+  </node>
+
+  <node pkg="barista_control" exec="liquid_sim" output="screen">
+    <param name="use_sim_time" value="true"/>
+    <param name="initial_liquid" value="$(var initial_liquid)"/>
+  </node>
+
+  <!-- arm estimate uses the computed-torque commands, so it needs dynamic:=true -->
+  <node pkg="barista_control" exec="liquid_estimator" output="screen">
+    <param name="use_sim_time" value="true"/>
+    <param name="initial_liquid" value="$(var initial_liquid)"/>
+  </node>
+
+  <node pkg="barista_control" exec="vision_node" output="screen" if="$(var vision)">
+    <param name="use_sim_time" value="true"/>
+  </node>
+</launch>

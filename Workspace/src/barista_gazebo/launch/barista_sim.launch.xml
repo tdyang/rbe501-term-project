@@ -2,6 +2,7 @@
   <arg name="ur_type" default="ur5"/>
   <!-- handles running with static controller or dynamic controller-->
   <arg name="dynamic" default="false"/>
+  <arg name="launch_rviz" default="true"/>
 
   <include file="$(find-pkg-share ur_simulation_gz)/launch/ur_sim_control.launch.py">
     <arg name="ur_type" value="$(var ur_type)"/>
@@ -10,6 +11,7 @@
     <arg name="world_file" value="$(find-pkg-share barista_gazebo)/worlds/barista_cafe.sdf --gui-config $(find-pkg-share barista_gazebo)/config/gui.config"/>
   
     <arg name="initial_joint_controller" value="forward_velocity_controller"/>
+    <arg name="launch_rviz" value="$(var launch_rviz)"/>
   </include>
 
   <!-- Load the ros gazebo bridge -->
