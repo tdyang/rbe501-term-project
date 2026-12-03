@@ -1,0 +1,241 @@
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.duration import Duration
+from rclpy.publisher import Publisher
+from rclpy.subscription import Subscription
+
+# commanding the arm
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+# reading the controller and the world
+from sensor_msgs.msg import JointState
+from geometry_msgs.msg import WrenchStamped
+from tf2_msgs.msg import TFMessage
+
+# attach detach and payload
+from std_msgs.msg import Empty
+from geometry_msgs.msg import Inertia, Vector3
+
+# planner stuff
+from barista_control.model import ur5_params as P
+from barista_control.planning.planner import (GRASP_HEIGHT, WRIST_3, JointAngles, Path, Position,
+                                              home, lift, lower, pick_motion, place_motion, tilt)
+
+# objects origin at bottom center, mass from mesh
+@dataclass
+class Item:
+    name: str
+    mass: float
+    height: float
+    radius: float
+
+# m kg s (sim time)
+TABLE_HEIGHT: float = 0.75 # base sits on table top
+SCALE_TOP: Position = np.array([-0.4, 0.0, 0.78]) # world scale top
+
+# pouring, only works for current scale and pitcher yaw, redo if moved
+# pitcher 7 cm from cup 2 cm above rim
+# TODO: Might change when pouring is added
+CUP = Item('cup', mass=0.18, height=0.105, radius=0.045)
+PITCHER = Item('pitcher', mass=0.16, height=0.123, radius=0.05)
+POUR_POSITION: Position = np.array([-0.431, 0.063, 0.905]) # from world sdf
+POUR_DIRECTION: float = -1.0 # flip if it tilts wrong way
+POUR_ANGLE: float = 1.6
+POUR_MASS: float = 0.2 # stop when cup gains this
+POUR_HOLD: float = 2.0 # hold time for pouring
+
+
+# ----------- helpers
+
+# world to base frame
+def world_to_base(point: Position) -> Position:
+    x, y, z = point
+    return np.array([-x, -y, z - TABLE_HEIGHT])
+
+
+class BaristaTask(Node):
+    def __init__(self) -> None:
+        super().__init__('barista_task', parameter_overrides=[Parameter('use_sim_time', value=True)])
+
+        # publishers
+        self.trajectory_pub = self.create_publisher(
+            JointTrajectory, 
+            '/dynamic_controller/joint_trajectory', 
+            10)
+        
+        self.payload_pub = self.create_publisher(
+            Inertia, 
+            '/dynamic_controller/payload', 
+            10)
+
+        # dict w/ all grasp topics
+        self.attach_pubs: dict[str, Publisher] = {name: self.create_publisher(Empty, f'/{name}/attach', 10)
+                            for name in (CUP.name, PITCHER.name)}
+        self.detach_pubs: dict[str, Publisher] = {name: self.create_publisher(Empty, f'/{name}/detach', 10)
+                            for name in (CUP.name, PITCHER.name)}
+
+        # subscriptions
+        self.scale_force: float | None = None
+        self.arm: JointAngles | None = None
+        self.create_subscription(WrenchStamped, '/scale/wrench', self.update_scale_force, 10)
+        self.create_subscription(JointState, '/dynamic_controller/reference', self.update_arm, 10)
+
+    def update_scale_force(self, msg: WrenchStamped):
+        self.scale_force = msg.wrench.force.z
+
+    def update_arm(self, msg: JointState):
+        self.arm = np.array(msg.position)
+
+    # --------- waiting
+
+    def clock_now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def wait_until(self, condition: Callable[[], bool], seconds: float) -> bool:
+        end: float = self.clock_now() + seconds
+
+        while self.clock_now() < end:
+            rclpy.spin_once(self, timeout_sec = 0.05)
+            if condition():
+                return True
+        return False
+
+    def sleep(self, seconds: float):
+        end: float = self.clock_now() + seconds
+        while self.clock_now() < end:
+            rclpy.spin_once(self, timeout_sec = 0.05)
+
+    # first message on topic
+    def wait_for(self, msg_type, topic, timeout = 5.0):
+        box = []
+        sub = self.create_subscription(msg_type, topic, box.append, 10)
+        end = time.time() + timeout
+
+        while not box and time.time() < end:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        self.destroy_subscription(sub)
+        if not box:
+            raise RuntimeError(f'nothing on {topic}: is it running?')
+        return box[0]
+
+    # in base frame
+    def object_position(self, name: str) -> Position:
+        position: Vector3 = self.wait_for(TFMessage, f'/model/{name}/pose').transforms[0].transform.translation
+        return world_to_base(np.array([position.x, position.y, position.z]))
+
+    # ----------- arm
+
+    # send path to controller
+    def pub_path(self, path: Path):
+        times, angles = path
+        trajectory = JointTrajectory(joint_names = P.JOINT_NAMES)
+        for seconds, joint_angles in zip(times, angles):
+            point = JointTrajectoryPoint(
+                positions = joint_angles.tolist(), time_from_start = Duration(seconds = seconds).to_msg())
+            trajectory.points.append(point)
+        self.trajectory_pub.publish(trajectory)
+
+    def move(self, path: Path):
+        times, _ = path
+        self.pub_path(path)
+        # time.sleep(0.5)
+        self.sleep(times[-1] + 0.5) # avoid hanging
+
+    def attach(self, item: Item):
+        self.attach_pubs[item.name].publish(Empty())
+        com_pos = Vector3(x = item.height / 2 - GRASP_HEIGHT, 
+                        y = 0.0, 
+                        z = item.radius)
+        self.payload_pub.publish(Inertia(m = item.mass, com = com_pos))
+
+    def detach(self, item: Item):
+        self.detach_pubs[item.name].publish(Empty())
+        self.payload_pub.publish(Inertia(m = 0.0))
+
+    # ----------- steps
+
+    # objects start welded so release and go home
+    def release_and_home(self):
+        self.arm = np.array(self.wait_for(JointState, '/dynamic_controller/reference').position)
+        self.wait_for(WrenchStamped, '/scale/wrench')
+        # time.sleep(0.5)
+        # self.sleep(times[-1] + 0.5) # avoid hanging
+        for item in (CUP, PITCHER):
+            self.detach(item)
+        self.move(home(self.arm))
+    
+    def pick(self, item: Item, position: Position):
+        approach_path, lift_path = pick_motion(position, item.radius, self.arm)
+        self.move(approach_path)
+        self.attach(item)
+        # self.get_logger().info('attach')
+        self.move(lift_path)
+
+    def place(self, item: Item, target: Position):
+        lower_path, retreat_path = place_motion(target, item.radius, self.arm)
+        self.move(lower_path)
+        self.detach(item)
+        # self.get_logger().info('detach')
+        self.move(retreat_path)
+
+    # pitcher over cup, tilt until cup full, tip back
+    def pour(self):
+        self.move(lower(world_to_base(POUR_POSITION), PITCHER.radius, self.arm))
+        level_wrist = float(self.arm[WRIST_3])
+        force_before = self.scale_force
+
+        tilt_path: Path = tilt(POUR_DIRECTION * POUR_ANGLE, self.arm)
+        tilt_times, _ = tilt_path
+        tilt_duration: float = tilt_times[-1]
+        self.pub_path(tilt_path)
+
+        def cup_full() -> bool:
+            return (self.scale_force - force_before) / 9.81 >= POUR_MASS # gravity
+
+        if not self.wait_until(cup_full, tilt_duration + POUR_HOLD):
+            self.get_logger().warn(f'scale never reached {POUR_MASS} kg, tipping back')
+
+        # tilt early?
+        self.move(tilt(level_wrist - self.arm[WRIST_3], self.arm))
+
+    def run(self):
+        self.get_logger().info('release objects, go home')
+        self.release_and_home()
+        scale_top: Position = world_to_base(SCALE_TOP)
+
+        self.get_logger().info('cup onto the scale')
+        cup_start: Position = self.object_position(CUP.name)
+        self.pick(CUP, cup_start)
+        self.place(CUP, scale_top)
+
+        self.get_logger().info('pour')
+        pitcher_start: Position = self.object_position(PITCHER.name)
+        self.pick(PITCHER, pitcher_start)
+        self.pour()
+
+        self.get_logger().info('pitcher back, home')
+        self.move(lift(self.arm))
+        self.place(PITCHER, pitcher_start)
+        self.move(home(self.arm))
+        self.get_logger().info('done')
+
+
+def main(args: list[str] | None = None):
+    rclpy.init(args=args)
+    node = BaristaTask()
+    try:
+        node.run()
+    except (ValueError, RuntimeError) as error:   # ValueError means plan failed
+        node.get_logger().error(f'stopped: {error}')
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+if __name__ == '__main__':
+    main()
