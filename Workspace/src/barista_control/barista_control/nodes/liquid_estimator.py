@@ -14,6 +14,8 @@ Subscribes
     /scale/wrench       geometry_msgs/WrenchStamped
 Publishes
     /liquid/estimate    std_msgs/Float64MultiArray  [arm, wrist, scale] kg (nan = no data)
+    /liquid/held_mass   std_msgs/Float64            wrist F/T mass below wrist_3: whatever
+                                                    is held, shell included (nan = no data)
     /dynamic_controller/payload  geometry_msgs/Inertia  arm estimate [M, c] as a point
                                                         mass in tool0, if publish_payload
 Services
@@ -33,7 +35,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from geometry_msgs.msg import Inertia, WrenchStamped
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray, MultiArrayDimension, String
+from std_msgs.msg import Float64, Float64MultiArray, MultiArrayDimension, String
 from std_srvs.srv import Trigger
 
 from barista_control.model import ur5_params as P
@@ -63,6 +65,7 @@ class LiquidEstimator(Node):
         self.rls = RLS(4, prm('forgetting'))
         self.ft = MassEstimator(prm('ft_cutoff_hz'))
         self.est = np.full(3, np.nan)       # arm, wrist, scale
+        self.held = np.nan                  # wrist mass below wrist_3
         self.scale_load = self.tare = None
         self.last_ft = None
 
@@ -75,6 +78,7 @@ class LiquidEstimator(Node):
         self.create_subscription(WrenchStamped, '/scale/wrench', self.on_scale, 50)
         self.create_service(Trigger, '~/tare', self.on_tare)
         self.est_pub = self.create_publisher(Float64MultiArray, '/liquid/estimate', 10)
+        self.held_pub = self.create_publisher(Float64, '/liquid/held_mass', 10)
         self.payload_pub = self.create_publisher(Inertia, '/dynamic_controller/payload', 10)
         self.create_timer(0.05, self.publish)
 
@@ -115,8 +119,8 @@ class LiquidEstimator(Node):
         if not 0 < dt < 0.5:
             return
         R = forward_kinematics(self.q)[:3, :3]       # robot base is upright in world
-        M = self.ft.update(np.array([f.x, f.y, f.z]), R, dt)
-        self.est[1] = M - WRIST_3_MASS - self.param('shell_mass')
+        self.held = self.ft.update(np.array([f.x, f.y, f.z]), R, dt) - WRIST_3_MASS
+        self.est[1] = self.held - self.param('shell_mass')
 
     def on_scale(self, msg):
         self.scale_load = msg.wrench.force.z / -GRAVITY[2] - PLATE_MASS
@@ -134,6 +138,7 @@ class LiquidEstimator(Node):
         out = Float64MultiArray(data=[float(v) for v in self.est])
         out.layout.dim = [MultiArrayDimension(label='arm,wrist,scale', size=3, stride=3)]
         self.est_pub.publish(out)
+        self.held_pub.publish(Float64(data=float(self.held)))
         M, h = self.rls.x[0], self.rls.x[1:]
         if self.param('publish_payload') and M > 0.05:
             msg = Inertia(m=float(M))

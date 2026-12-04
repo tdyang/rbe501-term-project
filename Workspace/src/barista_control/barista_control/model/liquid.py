@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from barista_control.model.payload import GRAVITY
+from barista_control.model.payload import GRAVITY, Body, Pitcher
 
 G = -GRAVITY[2]
 UP = np.array([0.0, 0.0, 1.0])
@@ -223,3 +223,14 @@ def visuals(sim, T_p, T_c, floor_z=0.75):
 # models/pitcher and models/cup, measured from their STL meshes
 PITCHER = dict(radius=0.042, floor=0.004, rim=0.123, lip=(0.065, 0.0, 0.118))
 CUP = dict(radius=0.035, floor=0.008, rim=0.105)
+
+# rigid shells as Gazebo computes them (`gz model -m <name> -l`; auto-inertia fills the
+# convex hulls, so heavier than the hollow mesh), model frame
+PITCHER_SHELL = Body(0.402, np.array([0.0038, 0.0009, 0.0579]),
+                     np.array([[9.44, -0.14, -0.57], [-0.14, 9.89, 0.03], [-0.57, 0.03, 7.20]]) * 1e-4)
+CUP_SHELL = Body(0.349, np.array([-0.0042, 0.0, 0.0448]),
+                 np.array([[5.69, 0.0, 0.15], [0.0, 6.60, -0.01], [0.15, -0.01, 4.92]]) * 1e-4)
+# shell + liquid column; call with the liquid mass [kg]
+FULL_PITCHER = Pitcher(PITCHER_SHELL, bottom=np.array([0, 0, PITCHER['floor']]), axis=UP,
+                       radius=PITCHER['radius'])
+FULL_CUP = Pitcher(CUP_SHELL, bottom=np.array([0, 0, CUP['floor']]), axis=UP, radius=CUP['radius'])
