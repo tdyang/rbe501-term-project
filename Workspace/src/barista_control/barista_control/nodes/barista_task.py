@@ -15,12 +15,16 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 # reading the controller and the world
 from sensor_msgs.msg import JointState
-from geometry_msgs.msg import WrenchStamped
+from geometry_msgs.msg import PoseStamped, WrenchStamped
 from tf2_msgs.msg import TFMessage
+from scipy.spatial.transform import Rotation
 
 # attach detach and payload
 from std_msgs.msg import Empty
 from geometry_msgs.msg import Inertia, Vector3
+
+# zeroing the scale
+from std_srvs.srv import Trigger
 
 # planner stuff
 from barista_control.model import ur5_params as P
@@ -51,6 +55,7 @@ SCALE_TOP: Position = np.array([-0.4, 0.0, 0.78]) # world scale top
 CUP = Item('cup', mass=0.18, height=0.105, radius=0.048)
 PITCHER = Item('pitcher', mass=0.16, height=0.123, radius=0.053)
 POUR_POSITION: Position = np.array([-0.431, 0.063, 0.905]) # from world sdf
+SERVE_POSITION: Position = np.array([-0.6, -0.3, 0.75])
 
 POUR_DIRECTION: float = -1.0
 POUR_ANGLE: float = 1.6
@@ -103,13 +108,15 @@ class BaristaTask(Node):
         self.create_subscription(WrenchStamped, '/scale/wrench', self.update_scale_force, 10)
         self.create_subscription(JointState, '/dynamic_controller/reference', self.update_arm, 10)
 
+        # services
+        self.tare_client = self.create_client(Trigger, '/liquid_estimator/tare')
+
+    # --------- helpers
     def update_scale_force(self, msg: WrenchStamped):
         self.scale_force = msg.wrench.force.z
 
     def update_arm(self, msg: JointState):
         self.arm = np.array(msg.position)
-
-    # --------- waiting
 
     def clock_now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -128,25 +135,28 @@ class BaristaTask(Node):
         while self.clock_now() < end:
             rclpy.spin_once(self, timeout_sec = 0.05)
 
-    # first message on topic
-    def wait_for(self, msg_type, topic, timeout = 5.0):
+    def wait_for(self, msg_type, topic, timeout=10.0):
         box = []
         sub = self.create_subscription(msg_type, topic, box.append, 10)
         end = time.time() + timeout
-
         while not box and time.time() < end:
             rclpy.spin_once(self, timeout_sec=0.1)
         self.destroy_subscription(sub)
         if not box:
-            raise RuntimeError(f'nothing on {topic}: is it running?')
+            raise RuntimeError(f'nothing on {topic}')
         return box[0]
-
+    
     # in base frame
     def object_position(self, name: str) -> Position:
         return self.object_pose(name)[:3, 3]
 
     def object_pose(self, name: str) -> Pose:
-        world_pose: Pose = pose_from_tf(self.wait_for(TFMessage, f'/vision/{name}/pose'), name)
+        #convert tf to pose message
+        pose = self.wait_for(PoseStamped, f'/vision/{name}/pose').pose
+        world_pose: Pose = np.eye(4)
+        world_pose[:3, :3] = Rotation.from_quat([pose.orientation.x, pose.orientation.y,
+                                                 pose.orientation.z, pose.orientation.w]).as_matrix()
+        world_pose[:3, 3] = [pose.position.x, pose.position.y, pose.position.z]
         return WORLD_TO_BASE @ world_pose
 
     # ----------- arm
@@ -177,6 +187,14 @@ class BaristaTask(Node):
     def detach(self, item: Item):
         self.detach_pubs[item.name].publish(Empty())
         self.payload_pub.publish(Inertia(m = 0.0))
+
+    # zero the scale with the empty cup on it, so /liquid/estimate[2] is the liquid left
+    def tare_scale(self):
+        if not self.tare_client.wait_for_service(timeout_sec = 5.0):
+            raise RuntimeError('/liquid_estimator/tare not available: is liquid_estimator running?')
+        future = self.tare_client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, future, timeout_sec = 5.0)
+        self.get_logger().info('scale tared')
 
     # ----------- steps
 
@@ -244,6 +262,7 @@ class BaristaTask(Node):
         self.pick(CUP, cup_start)
         self.place(CUP, scale_top)
         cup: Position = self.object_position(CUP.name)
+        self.tare_scale()
 
         self.get_logger().info('pour')
         pitcher_start: Position = self.object_position(PITCHER.name)
@@ -253,8 +272,15 @@ class BaristaTask(Node):
         self.get_logger().info('pitcher back, home')
         self.move(lift(self.arm))
         self.place(PITCHER, pitcher_start)
+
+        self.get_logger().info('serve the cup')
+        full_cup: Position = self.object_position(CUP.name)
+        self.pick(CUP, full_cup)
+        self.place(CUP, world_to_base(SERVE_POSITION))
         self.move(home(self.arm))
+        
         self.get_logger().info('done')
+
 
 
 def main(args: list[str] | None = None):
