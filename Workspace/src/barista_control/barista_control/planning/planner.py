@@ -1,14 +1,3 @@
-"""Task-level motion planning for dynamic_controller.
-
-Each task function decides the waypoints and timing for one motion, solves IK
-and checks the path against the table, and returns (times, angles) ready for a
-JointTrajectory message (positions only, the start not included).
-
-Positions are in the base frame, z = 0 is the table top. 
-The tool always faces the object from the side, so turning wrist 3 tilts the held object. 
-
-Raises ValueError if a motion is unreachable or would hit the table.
-"""
 import numpy as np
 from numpy.typing import NDArray
 

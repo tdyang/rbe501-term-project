@@ -165,7 +165,8 @@ class BaristaTask(Node):
         self.arm = np.array(self.wait_for(JointState, '/dynamic_controller/reference').position)
         self.wait_for(WrenchStamped, '/scale/wrench')
         # time.sleep(0.5)
-        # self.sleep(times[-1] + 0.5) # avoid hanging
+        #  self.sleep(times[-1] + 0.5)
+        self.sleep(0.5)
         for item in (CUP, PITCHER):
             self.detach(item)
         self.move(home(self.arm))

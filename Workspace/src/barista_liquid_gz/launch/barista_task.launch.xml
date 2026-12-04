@@ -1,0 +1,12 @@
+<launch>
+  <include file="$(find-pkg-share barista_liquid_gz)/launch/barista_liquid.launch.xml">
+    <arg name="dynamic" value="true"/>
+  </include>
+
+  <!-- detach delay -->
+  <timer period="30.0">
+    <node pkg="barista_control" exec="barista_task" output="screen">
+      <param name="use_sim_time" value="true"/>
+    </node>
+  </timer>
+</launch>
