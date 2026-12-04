@@ -533,6 +533,9 @@ that tilting toward the spout retains less, that a pour conserves mass and fills
 mug, that slosh settles to the effective gravity, and the liquid wrench; it also checks that the
 RLS of Section~\ref{sec:estimators} recovers a payload from torques and does not wind up.
 
+\textbf{AI contribution.} The liquid simulation (model, node, Gazebo plugin, configuration and
+tests) was implemented with an AI coding assistant; see Appendix~\ref{app:ai}.
+
 \subsection{Liquid Mass Estimation}
 \label{sec:estimators}
 \texttt{liquid\_estimator} reports the liquid remaining in the pitcher three independent ways:
@@ -616,8 +619,8 @@ needs an absolute zero. The wrist value is the held mass during a pause with the
 (the grasp and place poses are excluded because the object rests on a surface there), minus the
 empty-hand reading just before the grasp. The scale value is the settled load before and after the
 object arrives or leaves. Arm pauses are detected from the controller reference (zero commanded
-velocity). Table~\ref{tab:weigh} lists the results and Fig.~\ref{fig:weigh} shows the full trace
-for Trial~2.
+velocity). Table~\ref{tab:weigh} lists the results; Fig.~\ref{fig:weigh} shows each sensor's
+error at the hand-offs (top) and the pour itself (bottom).
 
 \begin{table}[t]
     \caption{Mass measured at each hand-off [g]}
@@ -645,12 +648,17 @@ for Trial~2.
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=0.85\textwidth]{figures/weighing_run2.png}
-    \caption{Trial 2. Top: held mass from the wrist F/T sensor; bottom: scale load; dashed:
-        ground truth. Grey bands mark arm pauses (where the hand-offs are read); solid and dotted
-        vertical lines mark grasps and releases. The wrist trace drops as the pitcher drains at
-        $t\approx 41$\,s while the scale rises by the same amount. Truth is drawn from the
-        attach/detach events, so it leads the sensors by the lift or set-down time.}
+    \includegraphics[width=0.9\textwidth]{figures/weighing_trials.png}
+    \caption{Wrist F/T vs.\ scale in both trials. \textbf{Top:} error of each sensor at each
+        hand-off with the arm still, against what that sensor physically measures (for the pour,
+        the wrist against the liquid that left the pitcher and the scale against the liquid that
+        reached the mug); every point is within $\pm2$\,g. \textbf{Bottom:} the pour. The wrist
+        estimates the liquid that has left the pitcher and the scale the liquid that has reached
+        the mug; the shaded band between the two truths is the spill. In Trial~1 liquid starts
+        flowing before the tilt is commanded, overshoots the 200\,g target, and the two sensors
+        separate by the spill; in Trial~2 flow starts only once the tilt brings the surface to the
+        spout, and the curves coincide. The wrist trace is noisy while the arm moves because the
+        estimate assumes zero acceleration.}
     \label{fig:weigh}
 \end{figure*}
 
@@ -666,7 +674,7 @@ a spill without any ground truth, which neither sensor can do alone.
 Both sensors are accurate only at rest. The wrist estimate assumes zero acceleration, so while an
 object is carried 95\% of its samples are within 18\,g (Trial~1) and 13\,g (Trial~2) of the truth,
 with peaks of 53 and 37\,g. The scale briefly reads up to about 1\,kg while the mug is pressed onto
-the plate just before release (Fig.~\ref{fig:weigh}), and settles within 0.15\,s afterwards.
+the plate just before release, and settles within 0.15\,s afterwards.
 
 \subsection{Pour Termination}
 \label{sec:res-pour}
@@ -675,7 +683,8 @@ The pour stops when the scale gain since the start of the tilt reaches the 0.2\,
 shows two compounding causes:
 \begin{enumerate}
     \item \textit{Leak before the tilt.} 178\,g flowed while the pitcher was being lowered over the
-          mug ($t=33.4$--$36.3$\,s), before any tilt was commanded. With the pitcher modelled at
+          mug ($t=33.4$--$36.3$\,s), before any tilt was commanded (Fig.~\ref{fig:weigh},
+          bottom left). With the pitcher modelled at
           0.16\,kg instead of 0.70\,kg, the wrist joints oscillated by about $\pm0.1$\,rad
           (Section~\ref{sec:res-tracking}). The most likely explanation is that this oscillation
           drove the slosh model over the spout, but we did not isolate it. Because the task records
@@ -685,7 +694,7 @@ shows two compounding causes:
           $90^\circ$, which reversed the tilt axis (Section~\ref{sec:pour}), so ``tipping back''
           turned the pitcher upside down.
 \end{enumerate}
-\textbf{Trial~2 succeeded}: no liquid moved before the tilt, and flow ran from $t=40.4$ to
+\textbf{Trial~2 succeeded}: no liquid moved before the tilt (Fig.~\ref{fig:weigh}, bottom right), and flow ran from $t=40.4$ to
 $43.3$\,s. The scale reached the target at $t=41.9$\,s, the pitcher was tipped back upright,
 and nothing spilled. The mug nevertheless received 262.9\,g, an overshoot of 63\,g (31\%). That
 liquid flowed during the 1.4\,s it took to tip back: at the stop the flow was about
@@ -779,6 +788,41 @@ the arm occluded it.
 \section{Conclusion}
 %==========================================================
 % TODO(team)
+
+%==========================================================
+\appendices
+\section{Contributions}
+\textbf{Soumaya El Mansouri.}
+
+\textbf{Jingxuan Yang.}
+
+\textbf{Tracy Yang.} Closed-form inverse kinematics, manipulability and singularity analysis, the
+kinematics node, and the consolidated \texttt{kinematics.py} with its tests. Dynamic model with a
+time-varying payload (\texttt{dynamics.py}, \texttt{payload.py}) and the payload estimator.
+Computed-torque controller and quintic reference trajectories. Simulated wrist F/T sensor, scale
+and overhead camera. Liquid simulation, the three liquid estimators, pour planning about the spout
+lip, and the RGB-D object localization. Full-task data collection and the wrist-vs.-scale analysis
+of Section~\ref{sec:results}. Writing: related work, the kinematic and dynamic model sections, and
+the computed-torque, sensing, liquid, pour and localization methodology and the results sections of
+this report.
+
+\section{Use of AI Tools}
+\label{app:ai}
+An AI coding assistant (Claude Code, Anthropic) was used in the following parts of the project:
+\begin{itemize}
+    \item \textit{Liquid simulation}: implementation of the liquid model (voxelized vessels,
+          slosh, weir outflow, liquid wrench), the \texttt{liquid\_sim} node, the C++ Gazebo
+          plugin, the launch and bridge configuration, and the unit tests.
+    \item \textit{Sensing and estimation}: the three liquid estimators and the RGB-D object
+          localization.
+    \item \textit{Pour planning}: the tilt about the spout lip, and the diagnosis and fix of the
+          tip-back axis bug from the trial recordings.
+    \item \textit{Experiments}: the data collection and analysis tools (\texttt{collect\_task.py},
+          \texttt{analyze\_task.py}, \texttt{plot\_trials.py}, \texttt{weighing.py}), running the
+          two trials, and extracting the reported metrics.
+\end{itemize}
+The design choices and requirements were set by the author, and all AI-generated code was
+reviewed and tested in simulation.
 
 %==========================================================
 \begin{thebibliography}{1}
