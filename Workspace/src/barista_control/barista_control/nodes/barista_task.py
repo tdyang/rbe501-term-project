@@ -24,8 +24,14 @@ from geometry_msgs.msg import Inertia, Vector3
 
 # planner stuff
 from barista_control.model import ur5_params as P
-from barista_control.planning.planner import (GRASP_HEIGHT, WRIST_3, JointAngles, Path, Position,
+from barista_control.planning.planner import (GRASP_HEIGHT, WRIST_3, JointAngles, Path, Pose, Position,
                                               home, lift, lower, pick_motion, place_motion, tilt)
+
+# pouring about the spout lip
+from barista_control.model import liquid
+from barista_control.model.kinematics import forward_kinematics
+from barista_control.nodes.liquid_sim import pose_from_tf
+from barista_control.planning.pour import over_cup, pour as pour_motion
 
 # objects origin at bottom center, mass from mesh
 @dataclass
@@ -42,13 +48,23 @@ SCALE_TOP: Position = np.array([-0.4, 0.0, 0.78]) # world scale top
 # pouring, only works for current scale and pitcher yaw, redo if moved
 # pitcher 7 cm from cup 2 cm above rim
 # TODO: Might change when pouring is added
-CUP = Item('cup', mass=0.18, height=0.105, radius=0.045)
-PITCHER = Item('pitcher', mass=0.16, height=0.123, radius=0.05)
+CUP = Item('cup', mass=0.18, height=0.105, radius=0.048)
+PITCHER = Item('pitcher', mass=0.16, height=0.123, radius=0.053)
 POUR_POSITION: Position = np.array([-0.431, 0.063, 0.905]) # from world sdf
-POUR_DIRECTION: float = -1.0 # flip if it tilts wrong way
+
+POUR_DIRECTION: float = -1.0
 POUR_ANGLE: float = 1.6
-POUR_MASS: float = 0.2 # stop when cup gains this
-POUR_HOLD: float = 2.0 # hold time for pouring
+POUR_MASS: float = 0.2 
+POUR_HOLD: float = 2.0
+POUR_TIME: float = 6.0
+POUR_CLEARANCE: float = 0.03
+LIP: Position = np.array(liquid.PITCHER['lip']) # spout lip in the pitcher frame
+
+# world to base pose
+WORLD_TO_BASE: Pose = np.array([[-1.0, 0.0, 0.0, 0.0],
+                                [0.0, -1.0, 0.0, 0.0],
+                                [0.0, 0.0, 1.0, -TABLE_HEIGHT],
+                                [0.0, 0.0, 0.0, 1.0]])
 
 
 # ----------- helpers
@@ -83,6 +99,7 @@ class BaristaTask(Node):
         # subscriptions
         self.scale_force: float | None = None
         self.arm: JointAngles | None = None
+        self.held_object_pose: Pose = np.eye(4)
         self.create_subscription(WrenchStamped, '/scale/wrench', self.update_scale_force, 10)
         self.create_subscription(JointState, '/dynamic_controller/reference', self.update_arm, 10)
 
@@ -126,8 +143,11 @@ class BaristaTask(Node):
 
     # in base frame
     def object_position(self, name: str) -> Position:
-        position: Vector3 = self.wait_for(TFMessage, f'/model/{name}/pose').transforms[0].transform.translation
-        return world_to_base(np.array([position.x, position.y, position.z]))
+        return self.object_pose(name)[:3, 3]
+
+    def object_pose(self, name: str) -> Pose:
+        world_pose: Pose = pose_from_tf(self.wait_for(TFMessage, f'/vision/{name}/pose'), name)
+        return WORLD_TO_BASE @ world_pose
 
     # ----------- arm
 
@@ -174,6 +194,8 @@ class BaristaTask(Node):
     def pick(self, item: Item, position: Position):
         approach_path, lift_path = pick_motion(position, item.radius, self.arm)
         self.move(approach_path)
+
+        self.held_object_pose = np.linalg.inv(forward_kinematics(self.arm)) @ self.object_pose(item.name)
         self.attach(item)
         # self.get_logger().info('attach')
         self.move(lift_path)
@@ -185,13 +207,17 @@ class BaristaTask(Node):
         # self.get_logger().info('detach')
         self.move(retreat_path)
 
+    # how far the held pitcher is tilted from upright
+    def pitcher_tilt(self) -> float:
+        pitcher_rotation = (forward_kinematics(self.arm) @ self.held_object_pose)[:3, :3]
+        return float(np.arccos(np.clip(pitcher_rotation[2, 2], -1.0, 1.0)))
+
     # pitcher over cup, tilt until cup full, tip back
-    def pour(self):
-        self.move(lower(world_to_base(POUR_POSITION), PITCHER.radius, self.arm))
-        level_wrist = float(self.arm[WRIST_3])
+    def pour(self, cup: Position):
+        self.move(over_cup(cup, liquid.CUP['rim'], POUR_CLEARANCE, self.held_object_pose, LIP, self.arm))
         force_before = self.scale_force
 
-        tilt_path: Path = tilt(POUR_DIRECTION * POUR_ANGLE, self.arm)
+        tilt_path: Path = pour_motion(POUR_ANGLE, POUR_TIME, self.held_object_pose, LIP, self.arm)
         tilt_times, _ = tilt_path
         tilt_duration: float = tilt_times[-1]
         self.pub_path(tilt_path)
@@ -203,7 +229,10 @@ class BaristaTask(Node):
             self.get_logger().warn(f'scale never reached {POUR_MASS} kg, tipping back')
 
         # tilt early?
-        self.move(tilt(level_wrist - self.arm[WRIST_3], self.arm))
+        # tip back about the lip by however far it got
+        tilted: float = self.pitcher_tilt()
+        self.move(pour_motion(angle=-tilted, seconds = max(tilted / POUR_ANGLE * POUR_TIME, 1.0),
+                              T_tool_pitcher = self.held_object_pose, lip= LIP, start= self.arm))
 
     def run(self):
         self.get_logger().info('release objects, go home')
@@ -214,11 +243,12 @@ class BaristaTask(Node):
         cup_start: Position = self.object_position(CUP.name)
         self.pick(CUP, cup_start)
         self.place(CUP, scale_top)
+        cup: Position = self.object_position(CUP.name)
 
         self.get_logger().info('pour')
         pitcher_start: Position = self.object_position(PITCHER.name)
         self.pick(PITCHER, pitcher_start)
-        self.pour()
+        self.pour(cup)
 
         self.get_logger().info('pitcher back, home')
         self.move(lift(self.arm))
@@ -232,7 +262,7 @@ def main(args: list[str] | None = None):
     node = BaristaTask()
     try:
         node.run()
-    except (ValueError, RuntimeError) as error:   # ValueError means plan failed
+    except (ValueError, RuntimeError) as error:       # ValueError means plan failed
         node.get_logger().error(f'stopped: {error}')
     finally:
         node.destroy_node()
