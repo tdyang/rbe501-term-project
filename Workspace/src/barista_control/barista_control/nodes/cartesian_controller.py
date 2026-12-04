@@ -3,6 +3,7 @@
 import time
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 import rclpy
 
 from rclpy.node import Node
@@ -19,6 +20,7 @@ from barista_control.model.kinematics import (
 )
 from barista_control.planning.cartesian_planner import (
     plan_cartesian,
+    plan_grasp_approach,
     check_configuration,
 )
 
@@ -30,6 +32,8 @@ class CartesianController(Node):
 
         defaults = {
             "kp": 2.0,
+            "use_target_orientation": False,
+            "grasp_approach_mode": False,
             "rate": 50.0,
             "max_joint_speed": 0.3,
             "max_joint_acceleration": 0.5,
@@ -182,11 +186,40 @@ class CartesianController(Node):
             msg.pose.position.z,
         ], dtype=float)
 
+        rotation = None
+
+        if self.param("use_target_orientation"):
+            quaternion = np.array([
+                msg.pose.orientation.x,
+                msg.pose.orientation.y,
+                msg.pose.orientation.z,
+                msg.pose.orientation.w,
+            ], dtype=float)
+
+            if (
+                not np.all(np.isfinite(quaternion))
+                or np.linalg.norm(quaternion) < 1e-8
+            ):
+                self.get_logger().warning(
+                    "Invalid target orientation."
+                )
+                return
+
+            rotation = Rotation.from_quat(
+                quaternion
+            ).as_matrix()
+
         self.stop()
 
         start = time.perf_counter()
 
-        plan, reason = plan_cartesian(
+        planner = (
+            plan_grasp_approach
+            if self.param("grasp_approach_mode")
+            else plan_cartesian
+        )
+
+        plan, reason = planner(
             target,
             self.q.copy(),
             max_joint_speed=self.param(
@@ -198,6 +231,7 @@ class CartesianController(Node):
             max_cartesian_speed=self.param(
                 "max_cartesian_speed"
             ),
+            rotation=rotation,
         )
 
         planning_time = time.perf_counter() - start
@@ -316,7 +350,23 @@ class CartesianController(Node):
                 <= self.param("joint_tolerance")
             and np.max(np.abs(self.qd)) <= 0.02
         ):
+            R_actual = forward_kinematics(
+                self.q
+            )[:3, :3]
+
+            R_goal = forward_kinematics(
+                self.plan.q_goal
+            )[:3, :3]
+
+            orientation_error = np.degrees(
+                Rotation.from_matrix(
+                    R_goal.T @ R_actual
+                ).magnitude()
+            )
+
             self.finish(
+                f"Orientation error: "
+                f"{orientation_error:.4f} deg | "
                 f"Target reached | "
                 f"Position error: {position_error:.6f} m | "
                 f"Execution time: {elapsed:.4f} s"
