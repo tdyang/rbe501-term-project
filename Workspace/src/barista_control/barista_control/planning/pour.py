@@ -28,12 +28,13 @@ def tilt_about(T, pivot, axis, angle):
 
 def spout_frame(T_tool, T_tool_pitcher, lip):
     """(lip position, tilt axis) in base for the current tool pose. The axis is
-    horizontal and perpendicular to the spout; tilting by +angle lowers the spout."""
+    perpendicular to the pitcher axis and the spout (horizontal when upright); tilting
+    by +angle lowers the spout. Taken from the pitcher's own axes, so it does not flip
+    once the pitcher is tilted past 90 deg (tipping back then really tips back)."""
     T_p = T_tool @ T_tool_pitcher
     p_lip = (T_p @ np.r_[lip, 1])[:3]
-    s = T_p[:3, :3] @ np.r_[lip[:2], 0.0]           # spout direction, horizontal part
-    s = s - (s @ Z) * Z
-    return p_lip, np.cross(Z, s / np.linalg.norm(s))
+    axis = np.cross(T_p[:3, 2], T_p[:3, :3] @ np.r_[lip[:2], 0.0])
+    return p_lip, axis / np.linalg.norm(axis)
 
 
 def over_cup(cup, rim, clearance, T_tool_pitcher, lip, start):

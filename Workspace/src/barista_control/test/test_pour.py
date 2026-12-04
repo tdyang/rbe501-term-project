@@ -75,3 +75,11 @@ def test_pitcher_clears_the_cup_before_tilting(scene):
     T_p = forward_kinematics(carry[1][-1]) @ T_tool_pitcher
     cup_top = (TO_BASE @ CUP_W)[2, 3] + CUP['rim']
     assert T_p[2, 3] > cup_top + 0.02
+
+
+def test_tip_back_past_90_deg_returns_upright(scene):
+    T_tool_pitcher, lip, carry, tip = scene         # tip tilts 110 deg
+    q_tilted = tip[1][-1]
+    back = pour(-np.radians(110), 8.0, T_tool_pitcher, lip, q_tilted)
+    R = (forward_kinematics(back[1][-1]) @ T_tool_pitcher)[:3, :3]
+    assert R[2, 2] > np.cos(np.radians(2))          # pitcher axis vertical again

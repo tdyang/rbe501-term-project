@@ -59,3 +59,14 @@ Simulated sensors (bridged by `config/sensors_bridge.yaml`):
 | `/wrist_ft` | `geometry_msgs/WrenchStamped` | F/T in `wrist_3_joint`, tool0 frame; includes wrist_3_link (0.1879 kg) |
 | `/scale/wrench` | `geometry_msgs/WrenchStamped` | scale load cell; `force.z / 9.8 - 0.2` = load [kg] |
 | `/camera/{image,depth_image,points,camera_info}` | `sensor_msgs/...` | overhead RGB-D, frame `camera_optical_frame` (TF from `world`) |
+
+## Data collection: full task, wrist F/T vs. scale
+
+With a fresh sim (`ros2 launch barista_liquid_gz barista_liquid.launch.xml dynamic:=true`),
+from `Workspace/src/barista_control`:
+```bash
+python3 scripts/collect_task.py -o bags/task_run1     # runs barista_task while recording a bag
+python3 scripts/analyze_task.py bags/task_run1        # table + bags/task_run1/weighing.{csv,png}
+```
+Each hand-off (empty cup onto the scale, pour, full cup off the scale) is weighed by both
+sensors as a step change with the arm still; see `barista_control/model/weighing.py`.

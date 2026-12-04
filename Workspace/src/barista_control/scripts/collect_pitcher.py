@@ -98,8 +98,8 @@ def pitcher_position(node):
     return np.array([p.x, p.y, p.z])
 
 
-def start_bag(path):
-    proc = subprocess.Popen(['ros2', 'bag', 'record', '--use-sim-time', '-o', path] + TOPICS,
+def start_bag(path, topics=TOPICS):
+    proc = subprocess.Popen(['ros2', 'bag', 'record', '--use-sim-time', '-o', path] + topics,
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     time.sleep(2.0)                   # let the recorder discover the topics
     if proc.poll() is not None:

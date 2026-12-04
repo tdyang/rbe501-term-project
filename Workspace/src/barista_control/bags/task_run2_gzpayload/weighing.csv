@@ -1,0 +1,6 @@
+quantity,wrist,scale,truth,wrist_err,scale_err
+empty cup,0.3486,0.3488,0.3490,-0.0004,-0.0002
+pitcher + liquid,0.7005,,0.7020,-0.0015,
+poured,0.2625,0.2629,0.2629,-0.0004,0.0000
+of which spilled,,,0.0000,,
+full cup,0.6112,0.6117,0.6119,-0.0007,-0.0002
