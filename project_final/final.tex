@@ -5,8 +5,21 @@
 \usepackage{graphicx}
 \usepackage{cite}
 \usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
 \usepackage{float}
-\usetikzlibrary{arrows.meta,positioning}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,fit,decorations.pathreplacing}
+\definecolor{tOne}{HTML}{D55E00}   % Trial 1  (vermillion)
+\definecolor{tTwo}{HTML}{0072B2}   % Trial 2  (blue)
+\definecolor{tThree}{HTML}{009E73} % third series (green)
+\pgfplotsset{
+  rbe/.style={tick label style={font=\scriptsize}, label style={font=\footnotesize},
+    legend style={font=\scriptsize, draw=none, fill=none},
+    every axis title/.style={font=\footnotesize\bfseries}},
+}
+
+
+
 
 \begin{document}
 
@@ -33,7 +46,6 @@ the tilt, and a tip-back planning bug was found from the recorded data and fixed
 limitation is a 63\,g (31\%) overshoot of the pour target, caused by flow during the tip-back.
 \end{abstract}
 
-
 %==========================================================
 \section{Introduction}
 %==========================================================
@@ -48,72 +60,18 @@ In addition, a poor grasp or inadequate sensing of the poured amount can lead to
 This project addresses changing payload and the sensing problem for a UR5 manipulator simulated in ROS2 and Gazebo Harmonic.
 
 \subsection{Related Work}
+Prior work treats the three parts of this task separately (Table~\ref{tab:compare}).
+Kebria et al.~\cite{kebria2016} give the UR5 kinematics and dynamics, but for a fixed payload.
+Schober et al.~\cite{schober2024} estimate liquid volume from vision and pour open-loop, reaching
+21--26\,mL RMSE on 30--50\,mL targets, so we use the camera only to localize objects.
+Luo et al.~\cite{luo2024} show that a wrist F/T sensor on a UR5e carries useful information about a
+liquid, but their pour is open-loop. Babaians et al.~\cite{babaians2022} close the loop on the weight of
+the target container with a learned policy that does not model the arm's own changing load.
+None of them models the arm carrying a payload whose mass changes during the pour. We extend the
+UR5 model of~\cite{kebria2016} with a time-varying payload and use a camera (poses), a scale (poured mass)
+and a wrist F/T sensor (held mass) with a model-based controller.
 
-Our task combines three problems that the literature has mostly treated
-separately: modelling the arm itself, perceiving how much liquid has been
-poured, and deciding how to pour. We organize prior work around these problems
-and, for each paper, state what we take from it and what we change.
-
-\textbf{UR5 modelling.}
-Kebria et al.\ \cite{kebria2016} derive the DH parameters, closed-form forward and inverse kinematics,
-and the Lagrangian dynamics (inertia, Coriolis, and gravity terms) of the UR5, and they verify the
-model in SimMechanics with a PD controller using feedback linearization. This is the most direct
-foundation for our project. Using these equations, we compute the Jacobian, manipulability, and joint
-torques along the pick-and-pour trajectory, and we use their DH table and inverse-kinematics as our
-starting point. The limitation is that their dynamics assume constant link and payload parameters.
-In our task, the arm holds a container that loses mass throughout the pour, so a controller built on
-their model with a fixed payload would see a changing gravity and inertia load as an unmodelled
-disturbance.
-
-\textbf{Vision-based liquid volume estimation.}
-Schober et al.\ \cite{schober2024} estimate the liquid volume in transparent containers from a single
-RGB image and then execute a pouring motion selected from a simulation on a UR5e. Their pouring strategy
-of rotating the container about a fixed liquid exit point is useful for the small opening of a coffee
-container. Their results, however, show why vision alone is not enough for our task: the complete pipeline
-had RMSE of 21--26\,mL for 30--50\,mL targets, and the authors note that volume-estimation and simulation
-errors add up so the setup is not precise enough for laboratory use. Because a pour is selected before it
-starts and then executed without feedback, an error in the volume estimate cannot be corrected during the pour.
-We therefore use the camera only to localize the mug and container for grasping and placing, and we take the
-poured amount from a scale, which gives a direct measurement that can be used to stop the pour.
-
-\textbf{Force/torque perception of liquids.}
-Luo et al.\ \cite{luo2024} use a wrist-mounted force/torque sensor on a UR5e to push a whisk through pancake
-batter and infer its uniformity, liquid level, and water-flour ratio from the resistance torque. They then
-pour by rotating the wrist at a constant angular speed and use a learned model to set the arm speed from the
-batter properties. This matters for us for two reasons. First, it shows that a wrist force/torque sensor on
-this class of arm gives measurements precise enough to be useful (liquid level within about 3--4\% error).
-Second, it uses the sensor at the same location we plan to, which supports using it to track the weight of the
-container in the gripper as it empties. Their pour, however, is open loop with respect to the amount poured:
-the properties are measured before pouring, and nothing is measured during the pour to decide when to stop.
-We close this loop with the scale, whose reading decides when to stop the pour, and use the wrist
-sensor to track the mass of the held container.
-
-\textbf{Learned pouring policies.}
-Babaians et al.\ \cite{babaians2022} train PourNet, a reinforcement-learning policy with curiosity-based
-exploration and curriculum learning in simulation, and execute its motion on a Kinova Movo with a nonlinear
-model predictive controller. It is the work closest to ours in goal. Its second arm holds the target container
-and measures its weight with a force/torque sensor, and the pour is based on this feedback, with deviations of
-a few grams across liquids. It also gives a practical recipe for the measurement itself using an IMU for
-gravity compensation and a low-pass filter on the force/torque signal (1\,Hz cut-off), which we can adapt for
-our scale and wrist sensor. The cost is that the policy needs millions of simulated training steps and treats
-the pour as end-effector planning, so it does not model how the arm's own dynamics change as the held container
-loses mass. For a course project with limited simulation time, a model-based controller whose structure is
-known and which can be analyzed with the Jacobian and manipulability tools from class is a better fit than a
-trained policy.
-
-\textbf{Comparison and our approach.}
-Table~\ref{tab:compare} compares these works with ours. Taken together, the prior work establishes (i) a
-complete UR5 model \cite{kebria2016}, (ii) that vision alone is too imprecise for the poured amount
-\cite{schober2024}, (iii) that wrist force/torque sensing carries useful information about the liquid
-\cite{luo2024}, and (iv) that weight feedback from the target container gives accurate pours
-\cite{babaians2022}. What none of them does is model the arm carrying a payload whose mass changes during
-the pour and design the controller around it. Our work fills this gap: we extend the UR5 model of
-\cite{kebria2016} with a time-varying payload, combine a camera (object localization), a scale (poured
-mass), and a wrist force/torque sensor (payload mass) for feedback, and use a model-based controller whose
-dynamic model includes the payload. We evaluate this on the complete pick-up-and-pour sequence in ROS2 and
-Gazebo and examine manipulability and singularities along the trajectory.
-
-\begin{table}[t]
+\begin{table}[H]
     \caption{Comparison of related work and this project}
     \label{tab:compare}
     \centering
@@ -131,26 +89,21 @@ Gazebo and examine manipulability and singularities along the trajectory.
     \end{tabular}
 \end{table}
 
-\subsection{Approach and Report Outline}
-We model the UR5's kinematics and its dynamics with a time-varying payload, simulate the liquid so
-that every sensor feels it, and evaluate the complete task in simulation. The rest of this report
-is organized as follows. Section~\ref{sec:method} describes the task, the software pipeline and the
-simulated sensors. Section~\ref{sec:model} presents the mathematical models: the kinematics, the
-dynamics with a draining pitcher, and the liquid model, with every parameter listed in
-Table~\ref{tab:params}. Section~\ref{sec:control} describes the controllers, the liquid mass
-estimators, the pour planner and the object localization built on those models.
-Section~\ref{sec:results} reports and discusses two full-task simulation trials, comparing the
-wrist F/T sensor with the scale, analysing the pour and the tracking error, and evaluating the
-estimators and the localization. Section~\ref{sec:conclusion} concludes.
+\subsection{Approach and Outline}
+We model the UR5 with a time-varying payload, simulate the liquid so that every sensor feels it, and
+evaluate the full task in simulation. Section~\ref{sec:method} describes the system,
+Section~\ref{sec:model} the models, Section~\ref{sec:control} the controller, estimators and planner,
+and Section~\ref{sec:results} two full-task trials. Derivations, parameters and extra figures are in
+the appendices.
 
 %==========================================================
 \section{System Overview}
 \label{sec:method}
 %==========================================================
 \subsection{Robot Sequence}
-\begin{figure}[!htbp]
+\begin{figure}[H]
     \centering
-    \includegraphics[width=\columnwidth]{figures/gazebo.png}
+    \includegraphics[width=2.5in]{figures/gazebo.png}
     \caption{Gazebo sim: UR5 Arm at home position on cafe table with mug and pitcher within reach.}
     \label{fig:arm_gazebo}
 \end{figure}
@@ -183,30 +136,11 @@ Each grasp follows the same pre-grasp pose near
 the object, approaches it, grasps it, and lifts it clear of the surface.
 
 \subsection{Pipeline}
-The system is implemented in ROS~2 Jazzy with Gazebo Harmonic. The
-simulation contains the UR5 arm, the table with the mug, pitcher, and
-scale, a camera, and a wrist force/torque sensor; the arm is driven through
-\texttt{ros2\_control}, and the remaining simulator topics are exchanged
-with ROS~2 through \texttt{ros\_gz\_bridge}. The pipeline consists of four
-stages:
-\begin{enumerate}
-    \item \textit{Task sequencing:} a state machine steps through the
-            sequence above, deciding when to grasp, release, and stop the pour
-            based on the sensing outputs.
-    \item \textit{Motion planning:} for each step, inverse kinematics
-            converts the target end-effector poses into joint configurations,
-            which are interpolated into a joint trajectory.
-    \item \textit{Control:} the controller tracks this trajectory.
-            The arm's dynamic model is updated with
-            the grasped object's inertial parameters at each grasp and
-            release, so the controller compensates for the load it
-            carries.
-    \item \textit{Sensing:} three sensors observe the task. The camera
-            estimates the poses of the mug and pitcher, the wrist
-            force/torque sensor estimates the mass of the grasped object,
-            and the scale measures the mass poured into the mug. The joint
-            encoders report the arm's joint positions and velocities.
-\end{enumerate}
+The system runs in ROS~2 Jazzy with Gazebo Harmonic; the arm is driven through \texttt{ros2\_control} and
+the other topics cross through \texttt{ros\_gz\_bridge}. Four stages (Fig.~\ref{fig:pipeline}) run in
+sequence: a state machine decides when to grasp, release and stop the pour; inverse kinematics turns
+target poses into a joint trajectory; the controller tracks it with the grasped object's inertial
+parameters updated at each grasp and release; and three sensors observe the task.
 
 \begin{figure}[H]
 \centering
@@ -246,33 +180,416 @@ at each control step as seen in Figure~\ref{fig:pipeline}.
 
 \subsection{Simulated Sensors}
 \label{sec:sensors}
-Three sensors were added to the Gazebo scene:
-\begin{itemize}
-    \item \textit{Wrist F/T}: a \texttt{force\_torque} sensor in \texttt{wrist\_3\_joint} at
-          500\,Hz reporting the wrench applied to \texttt{wrist\_3\_link} in the \texttt{tool0}
-          frame. Its force includes the link's own 0.1879\,kg, which is subtracted.
-    \item \textit{Scale}: a 0.2\,kg plate on a \texttt{force\_torque} load cell at 100\,Hz; the
-          load is $f_z/g-0.2$\,kg.
-    \item \textit{Overhead camera}: an RGB-D camera $2.0$\,m above the table looking down
-          (640$\times$480, 1.2\,rad field of view, 15\,Hz).
-\end{itemize}
-All three are bridged to ROS~2 by \texttt{ros\_gz\_bridge}.
+Three sensors were added to the Gazebo scene: a wrist force/torque sensor at 500\,Hz (held mass), a scale under the mug at 100\,Hz (mass poured) and an overhead RGB-D camera at 15\,Hz (mug and pitcher poses). All three are bridged to ROS~2 by \texttt{ros\_gz\_bridge}.
 
 %==========================================================
 \section{Modeling}
 \label{sec:model}
 %==========================================================
-\textbf{Notation.} Bold symbols are vectors, $\mathbf q=[\theta_1,\dots,\theta_6]^T$ is the joint
-configuration, and $s_i$, $c_i$, $s_{ij}$, $c_{ij}$, $s_{ijk}$ abbreviate $\sin\theta_i$,
-$\cos\theta_i$, $\sin(\theta_i+\theta_j)$, $\cos(\theta_i+\theta_j)$ and
-$\sin(\theta_i+\theta_j+\theta_k)$. $[\mathbf x]_\times$ is the skew-symmetric matrix with
-$[\mathbf x]_\times\mathbf y=\mathbf x\times\mathbf y$, $E_3$ is the $3\times3$ identity,
-$\mathbf g_0=[0,0,-g]^T$ with $g=9.81$\,m/s$^2$ is gravity in the base frame, and ${}^{a}T_b$
-(${}^{a}R_b$) is the pose (rotation) of frame $b$ in frame $a$. Table~\ref{tab:params} lists the
-model parameters.
 
 \subsection{Kinematic Model}
-\subsubsection{Parameters and Conventions}
+We use the manufacturer's DH table (Appendix~\ref{app:kin}); Kebria et al.~\cite{kebria2016} list
+$a_2$ and $a_3$ as positive, which describes a mirrored arm. Forward kinematics uses the
+product of exponentials, the Jacobian maps joint to tool velocity, and inverse kinematics is the
+closed-form solution of~\cite{kebria2016} with up to eight branches, from which we pick the one closest to
+the current joints. Unit tests over 300 random configurations reproduce the target pose
+to $10^{-8}$.
+
+\textbf{Manipulability.}
+Because the UR5 Jacobian is square, Yoshikawa's measure reduces to $\lvert\det J\rvert$, which factors
+in closed form (\texttt{manipulability()}), where $s_i=\sin\theta_i$, $c_{ij}=\cos(\theta_i+\theta_j)$ and so on:
+\begin{equation}
+    w(\mathbf q)=\bigl|\,a_2a_3\,s_3\,s_5\,
+       (a_2c_2+a_3c_{23}+d_5s_{234})\bigr|\ \ [\text{m}^3].
+    \label{eq:manip}
+\end{equation}
+The three factors vanish at the elbow ($s_3=0$, arm fully extended or folded), wrist ($s_5=0$, axes
+4 and 6 parallel), and shoulder (wrist center on the plane of axes 1 and 2) singularities, and
+\texttt{singularities()} reports which ones are near. The home position has
+$\theta_3=\theta_5=0$ and is therefore singular ($w=0$), so the arm leaves it with joint-space
+motion. During the pour, the pitcher tilt must keep $\theta_5$ away from $0$ and $\pi$.
+
+\subsection{Dynamic Model with Time-Varying Payload}
+The arm obeys
+\begin{equation}
+    M(\mathbf q,\boldsymbol\pi_p)\ddot{\mathbf q}
+    + C(\mathbf q,\dot{\mathbf q},\boldsymbol\pi_p)\dot{\mathbf q}
+    + \mathbf g(\mathbf q,\boldsymbol\pi_p) = \boldsymbol\tau ,
+    \label{eq:eom}
+\end{equation}
+where $\boldsymbol\pi_p=(m_p,\ m_p\mathbf c_p,\ I_p)$ is the mass, first moment and inertia of the
+grasped object. Link parameters come from the URDF that Gazebo simulates, so model and simulation differ
+only in $\boldsymbol\pi_p$. Because Newton--Euler is linear in inertial parameters, the payload adds
+a wrench term $J^T\mathcal W_p$ and only the last link changes when $\boldsymbol\pi_p$ is updated.
+The pitcher is a rigid shell plus a cylinder of liquid whose mass, centre of mass and inertia follow
+the remaining liquid $m_l(t)$ (Appendix~\ref{app:dyn}). The wrist sensor gives the held mass by
+projecting its force on the expected acceleration--gravity direction, low-pass filtered at 1\,Hz
+\cite{babaians2022}; the scale gives an independent value used to stop the pour.
+
+\subsection{Liquid Model}
+\label{sec:liquid}
+Gazebo has no fluids, so a ROS node simulates the liquid and a small Gazebo plugin applies its load to the
+vessel links as a wrench (Fig.~\ref{fig:app_liquid}). The wrist sensor, the joint torques and, through
+the mug, the scale therefore all feel the liquid without any of them being told about it. The model
+has voxelized vessels, a damped first-mode slosh, and a weir outflow over the spout lip; spilled
+liquid is counted when the lip is outside the mug. Equations and all parameters are in
+Appendix~\ref{app:liq}.
+
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >={Latex[length=2mm]}, node distance=8mm,
+  blk/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, text width=3cm, fill=blue!6},
+  gz/.style={blk, fill=gray!15}]
+  \node[gz] (phys) {\textbf{Gazebo physics}\\pitcher, mug, arm};
+  \node[blk, below=of phys] (liq) {\textbf{\texttt{liquid\_sim}}\\voxel vessels, slosh,\\weir outflow};
+  \node[gz, below=of liq] (plug) {\textbf{Gazebo plugin}\\applies wrench};
+  \node[gz, right=10mm of phys] (sens) {\textbf{Sensors}\\wrist F/T, torques,\\scale};
+  \node[blk, fill=yellow!15, right=10mm of liq] (truth) {\texttt{/liquid/truth}\\evaluation only};
+  \draw[->] (phys) -- node[right, font=\scriptsize]{poses, 30\,Hz} (liq);
+  \draw[->] (liq) -- node[right, font=\scriptsize]{wrench} (plug);
+  \draw[->] (plug.west) -- ++(-0.6,0) |- node[pos=0.25, left, align=right, font=\scriptsize]{force\\on links} (phys.west);
+  \draw[->] (phys) -- (sens);
+  \draw[->, dashed] (liq) -- (truth);
+\end{tikzpicture}
+\caption{How the liquid reaches the sensors. Gazebo has no fluids, so the liquid is simulated outside it
+ and pushed back as the wrench $m_l(\mathbf g_0-\ddot{\mathbf c}_l)$; every sensor therefore measures the
+ liquid physically.}
+\label{fig:app_liquid}
+\end{figure}
+
+%==========================================================
+\section{Control, Estimation and Planning}
+\label{sec:control}
+%==========================================================
+\subsection{Cartesian Velocity Controller}
+This was the first controller integrated: proportional feedback on tool position gives a Cartesian
+velocity, mapped to joint velocities by damped least squares on the translational Jacobian. The
+full-task trials use the computed-torque controller below, so it is not evaluated here.
+
+\subsection{Computed-Torque Control}
+\label{sec:ctc}
+The controller closes the loop in joint space with the dynamic model including the payload
+(Fig.~\ref{fig:app_ctc}):
+\begin{equation}
+    \boldsymbol\tau = M(\mathbf q,\boldsymbol\pi_p)\big(\ddot{\mathbf q}_d
+        + K_d\dot{\mathbf e} + K_p\mathbf e\big)
+        + C(\mathbf q,\dot{\mathbf q},\boldsymbol\pi_p)\dot{\mathbf q}
+        + \mathbf g(\mathbf q,\boldsymbol\pi_p),
+    \label{eq:ctc}
+\end{equation}
+with $\mathbf e=\mathbf q_d-\mathbf q$ and $K_p=\omega_n^2$, $K_d=2\zeta\omega_n$
+($\omega_n=20$\,rad/s, $\zeta=1$). The payload arrives on a topic at each grasp and release;
+\texttt{use\_payload:=false} gives a fixed-payload baseline. Torques are saturated at the UR5 limits
+and sent at 200\,Hz. References are quintic splines, so $\mathbf q_d$ is $C^2$.
+
+\begin{figure}[H]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize, >={Latex[length=2mm]},
+  blk/.style={draw, rounded corners=2pt, minimum height=7mm, align=center, fill=blue!6},
+  sm/.style={draw, circle, inner sep=1pt, minimum size=4.5mm}]
+  \node (qd) at (0,0) {$\mathbf q_d$};
+  \node[sm] (s1) at (1.2,0) {};
+  \node[blk] (pd) at (3.3,0) {$K_p\mathbf e+K_d\dot{\mathbf e}$};
+  \node[sm] (s2) at (5.4,0) {};
+  \node[blk] (M) at (7.3,0) {$M(\mathbf q,\boldsymbol\pi_p)$};
+  \node (qdd) at (5.4,1.2) {$\ddot{\mathbf q}_d$};
+  \node[blk, fill=yellow!20, text width=2.5cm] (pay) at (7.3,1.7) {payload $\boldsymbol\pi_p(t)$\\\texttt{/payload}};
+  \node[sm] (s3) at (7.3,-1.8) {};
+  \node[blk] (Cg) at (3.9,-1.8) {$C(\mathbf q,\dot{\mathbf q},\boldsymbol\pi_p)\dot{\mathbf q}+\mathbf g(\mathbf q,\boldsymbol\pi_p)$};
+  \node[blk, fill=gray!15] (rob) at (7.3,-3.6) {UR5 + payload\\(Gazebo)};
+  \node (q) at (3.9,-3.6) {$\mathbf q,\dot{\mathbf q}$};
+  \draw[->] (qd) -- (s1);   \draw[->] (s1) -- node[above]{$\mathbf e$} (pd);
+  \draw[->] (pd) -- (s2);   \draw[->] (s2) -- (M);
+  \draw[->] (qdd) -- (s2);  \draw[->] (pay) -- node[right, font=\scriptsize]{used by $M,C,\mathbf g$} (M);
+  \draw[->] (M) -- (s3);    \draw[->] (Cg) -- (s3);
+  \draw[->] (s3) -- node[right]{$\boldsymbol\tau$} (rob);
+  \draw[->] (rob) -- (q);
+  \draw[->] (q.west) -- node[below]{feedback} (1.2,-3.6) -- (s1.south);
+  \node[font=\scriptsize] at ([xshift=-2.2mm, yshift=-2.2mm]s1.south west) {$-$};
+\end{tikzpicture}}
+\caption{Payload-aware computed-torque loop (Eq.~\eqref{eq:ctc}). The payload message updates the
+ inertial parameters $\boldsymbol\pi_p$ used by the inertia, Coriolis and gravity terms; with
+ \texttt{use\_payload:=false} the load is an unmodelled disturbance.}
+\label{fig:app_ctc}
+\end{figure}
+The closed-loop stiffness of joint $i$ is roughly $M_{ii}K_p$. The distal wrist has
+$M_{66}\sim10^{-3}$\,kg\,m$^2$, so an unmodelled payload torque of a few tenths of a newton-metre gives an
+error of tenths of a radian. The payload model, not the gains, is therefore the main lever on wrist
+accuracy (Section~\ref{sec:res-tracking}).
+
+\subsection{Liquid Mass Estimation}
+\label{sec:estimators}
+Three independent estimates of the liquid left in the pitcher are produced:
+\textit{wrist} (held mass minus the 0.402\,kg shell), \textit{arm torques} (recursive least squares on
+the payload torque, which also yields the centre of mass) and \textit{scale} (initial liquid minus
+what reached the mug, so it misses spilled liquid).
+
+\subsection{Pour Motion}
+\label{sec:pour}
+The pitcher tilts about a horizontal axis through its spout lip, so the stream stays over the mug
+while the body tips; tipping back is the same motion with a negative angle. The first trial exposed a
+bug: the tilt axis reversed once the pitcher passed $90^\circ$, so ``tipping back'' from the
+1.6\,rad pour angle continued the tilt. The axis is now built from the pitcher's
+own axes, and a regression test tilts to $110^\circ$ and back.
+
+
+\subsection{Object Localization}
+The overhead RGB-D image is back-projected to world points. Colour masks separate the mug and pitcher,
+points below the table are removed, and each blob's centre is the peak of its distance transform, which
+ignores the handle and spout; the farthest blob pixel gives the yaw. The poses are published at 2\,Hz
+and used for every grasp.
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Setup}
+We ran the full task in Gazebo with computed-torque control and the liquid simulation, starting
+with 0.300\,kg of liquid in the pitcher and a 0.200\,kg target. A rosbag of joint states, both force
+sensors, the estimates and the liquid ground truth was recorded for each run (about 90\,s of
+simulated time). \textbf{Trial~1} sent the controller the nominal payload masses in the task node
+(0.18\,kg mug, 0.16\,kg pitcher). \textbf{Trial~2} sent the masses Gazebo simulates (0.349\,kg and
+0.702\,kg) and used the corrected tip-back axis.
+
+\subsection{Wrist F/T vs.\ Scale}
+\label{sec:res-weigh}
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/weighing_trials.png}
+    \caption{Wrist F/T vs.\ scale in both trials. \textbf{Top:} error of each sensor at each
+        hand-off with the arm still, against what that sensor physically measures (for the pour,
+        the wrist against the liquid that left the pitcher and the scale against the liquid that
+        reached the mug); every point is within $\pm2$\,g. \textbf{Bottom:} the pour. The wrist
+        estimates the liquid that has left the pitcher and the scale the liquid that has reached
+        the mug; the shaded band between the two truths is the spill. In Trial~1 liquid starts
+        flowing before the tilt is commanded, overshoots the 200\,g target, and the two sensors
+        separate by the spill; in Trial~2 flow starts only once the tilt brings the surface to the
+        spout, and the curves coincide. The wrist trace is noisy while the arm moves because the
+        estimate assumes zero acceleration.}
+    \label{fig:weigh}
+\end{figure*}
+With the arm still, both sensors weighed every hand-off to within 2\,g of the truth in both trials
+(Table~\ref{tab:weigh}, Fig.~\ref{fig:weigh}). They differ during the pour: the wrist sees what \emph{left}
+the pitcher and the scale what \emph{reached} the mug. In Trial~1 they differed
+by 29.4\,g, matching the 29.7\,g that spilled; in Trial~2 they agreed to 0.4\,g. Comparing them
+therefore detects a spill without ground truth. Both are accurate only at rest: the wrist
+estimate assumes zero acceleration, so while carrying, 95\% of its samples were within 18\,g
+(Trial~1) and 13\,g (Trial~2).
+
+\begin{table}[H]
+    \caption{Mass measured at each hand-off [g]}
+    \label{tab:weigh}
+    \centering
+    \small
+    \begin{tabular}{@{}llrrr@{}}
+        \toprule
+        Trial & Quantity        & Wrist  & Scale  & Truth \\
+        \midrule
+        1     & empty mug       & 348.6  & 348.8  & 349.0 \\
+              & pitcher + liquid& 700.5  & --     & 702.0 \\
+              & poured          & 296.7  & 267.3  & 267.3 \\
+              & \ \ spilled     & --     & --     & 29.7  \\
+              & full mug        & 615.6  & 616.2  & 616.3 \\
+        \midrule
+        2     & empty mug       & 348.6  & 348.8  & 349.0 \\
+              & pitcher + liquid& 700.5  & --     & 702.0 \\
+              & poured          & 262.5  & 262.9  & 262.9 \\
+              & \ \ spilled     & --     & --     & 0.0   \\
+              & full mug        & 611.2  & 611.7  & 611.9 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+
+\subsection{Pour Termination}
+\label{sec:res-pour}
+\textbf{Trial~1 failed} (267\,g reached the mug, 30\,g spilled) for two reasons. First, 178\,g leaked while
+the pitcher was lowered over the mug, before any tilt. With the pitcher modelled at 0.16\,kg the wrist
+joints oscillated by about $\pm0.1$\,rad, which we believe drove the slosh over the spout (not isolated).
+The scale baseline was taken after this leak, so the tilt added only 87\,g and the wait timed out.
+Second, the tip-back axis bug turned the pitcher upside down. \textbf{Trial~2 succeeded} with no
+pre-tilt flow and no spill, but the mug received 262.9\,g, a 63\,g (31\%) overshoot
+(Fig.~\ref{fig:app_pour}). Liquid kept flowing during the 1.4\,s tip-back (about 0.1\,kg/s at the stop),
+so the stop must anticipate it, for example by stopping at the target minus the expected tip-back volume.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rbe, xbar stacked, width=\columnwidth, height=3.4cm, bar width=11pt,
+  xmin=0, xmax=340, ymin=-0.6, ymax=1.6, ytick={0,1}, yticklabels={Trial 1,Trial 2},
+  xlabel={Mass poured [g]}, legend style={at={(0.5,1.05)}, anchor=south, legend columns=-1,
+  font=\scriptsize, draw=none}, clip=false]
+  \addplot[fill=tTwo!70, draw=none] coordinates {(267.3,0) (262.9,1)};
+  \addplot[fill=tOne!80, draw=none] coordinates {(29.7,0) (0,1)};
+  \legend{reached mug, spilled}
+  \draw[thick, dashed] (axis cs:200,-0.6) -- (axis cs:200,1.6);
+  \node[font=\scriptsize, anchor=west] at (axis cs:268,1) {$+63$\,g (31\%)};
+  \node[font=\scriptsize, anchor=west, inner sep=1pt] at (axis cs:203,0.5) {target 200\,g};
+\end{axis}
+\end{tikzpicture}
+\caption{Pour outcome against the 200\,g target (dashed). Trial~1 emptied the pitcher, losing
+ 29.7\,g; Trial~2 spilled nothing but overshot by 63\,g because liquid kept flowing during the tip-back.}
+\label{fig:app_pour}
+\end{figure}
+
+\subsection{Payload Model and Tracking}
+\label{sec:res-tracking}
+Tracking error concentrates in the wrist joints, as predicted; joints 1--3 stay below 5\,mrad RMS in
+both trials (Fig.~\ref{fig:app_track}a). In the pitcher carry before the tilt the trials differ only in the
+mass sent to the controller, and the true 0.70\,kg cut wrist~1 error from 67 to 1.3\,mrad RMS, wrist~2 from
+36 to 10\,mrad and the wrist~3 peak from 249 to 73\,mrad (Fig.~\ref{fig:app_track}b). It also removed the oscillation
+behind the Trial~1 leak. The correct mass alone is not enough: mug carries got worse (144$\to$176 and
+55$\to$99\,mrad) because the centre of mass we send is a geometric guess, and a larger mass times a
+wrong centre of mass is a larger wrong torque. Sending the measured inertial parameters or the
+arm-torque estimate of mass and centre of mass is the next step.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rbe, xbar, xmode=log, xmin=1, xmax=1500, width=0.72\columnwidth, height=5.4cm,
+  bar width=4.5pt, y dir=reverse, symbolic y coords={empty hand, empty mug, pitcher carry,
+  pitcher whole hold, full mug}, ytick=data,
+  xlabel={(a) RMS tracking error, worst joint [mrad]}, point meta=rawx,
+  nodes near coords, every node near coord/.append style={font=\tiny},
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
+  enlarge y limits=0.12]
+  \addplot[fill=tOne!80, draw=none] coordinates {(3.3,empty hand) (144,empty mug) (88,pitcher carry) (511,pitcher whole hold) (55,full mug)};
+  \addplot[fill=tTwo!70, draw=none] coordinates {(7.6,empty hand) (176,empty mug) (61,pitcher carry) (136,pitcher whole hold) (99,full mug)};
+  \legend{Trial 1 (0.16\,kg sent), Trial 2 (true mass)}
+\end{axis}
+\end{tikzpicture}
+
+\vspace{6pt}
+\begin{tikzpicture}
+\begin{axis}[rbe, xbar, xmode=log, xmin=1, xmax=600, width=0.72\columnwidth, height=3.6cm,
+  bar width=5pt, y dir=reverse, symbolic y coords={wrist 1 RMS, wrist 2 RMS, wrist 3 peak},
+  ytick=data, xlabel={(b) Pitcher carry before tilt [mrad]}, point meta=rawx,
+  nodes near coords, every node near coord/.append style={font=\tiny}, enlarge y limits=0.25]
+  \addplot[fill=tOne!80, draw=none] coordinates {(67,wrist 1 RMS) (36,wrist 2 RMS) (249,wrist 3 peak)};
+  \addplot[fill=tTwo!70, draw=none] coordinates {(1.3,wrist 1 RMS) (10,wrist 2 RMS) (73,wrist 3 peak)};
+\end{axis}
+\end{tikzpicture}
+\caption{Joint tracking error, log scale. (a)~By phase. (b)~In this phase the trials differ only in
+ the payload mass sent to the controller; wrist~1 error falls from 67 to 1.3\,mrad. Mug carries got
+ worse in Trial~2 because the assumed centre of mass is wrong.}
+\label{fig:app_track}
+\end{figure}
+
+\subsection{Manipulability, Estimators and Localization}
+\label{sec:res-manip}
+\textbf{Manipulability.} The only singular pose visited is the home pose, by design. While holding an
+object $w\ge0.0215$\,m$^3$, more than twenty times the warning threshold, and $\theta_5$ stays more than
+$42^\circ$ from the wrist singularity (Fig.~\ref{fig:app_manip}). The wrist errors therefore come from the payload
+model, not from conditioning.
+
+\textbf{Estimators.} The wrist estimate stays within 2\,g of the truth; the scale is exact until liquid
+spills (it reported 33\,g left in a pitcher holding 3\,g in Trial~1); the arm-torque estimate is biased
+low by 51--56\,g when full and 14--16\,g when nearly empty (Fig.~\ref{fig:app_est}), but is the only one that
+also gives the centre of mass.
+
+\textbf{Localization.} The camera localized the mug to 6.8\,mm and $-3.7^\circ$ and the pitcher to 2.8\,mm
+and $-11.0^\circ$, enough for every grasp.
+
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rbe, ybar, width=\columnwidth, height=5cm, bar width=7pt, ymin=-65, ymax=45,
+  symbolic x coords={T1 before, T1 after, T2 before, T2 after}, xtick=data,
+  ylabel={Error vs.\ truth [g]}, enlarge x limits=0.15,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
+  extra y ticks=0, extra y tick labels={}, extra y tick style={grid=major, grid style={black, thin}},
+  point meta=rawy, nodes near coords, every node near coord/.append style={font=\tiny}]
+  \addplot[fill=tOne!80, draw=none]   coordinates {(T1 before,-56) (T1 after,-16) (T2 before,-51) (T2 after,-14)};
+  \addplot[fill=tTwo!70, draw=none]   coordinates {(T1 before,-2) (T1 after,-1) (T2 before,-2) (T2 after,-1)};
+  \addplot[fill=tThree, draw=none]    coordinates {(T1 before,0) (T1 after,30) (T2 before,0) (T2 after,0)};
+  \legend{Arm torques, Wrist F/T, Scale}
+\end{axis}
+\end{tikzpicture}
+\caption{Error of the three liquid-remaining estimates before and after the pour. The wrist
+ stays within 2\,g; the scale is exact until liquid is spilled (T1 after); the arm-torque estimate is
+ biased low, most when the pitcher is full.}
+\label{fig:app_est}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[rbe, ybar, width=\columnwidth, height=4.8cm, bar width=12pt, ymode=log, ymin=0.5, ymax=200,
+  symbolic x coords={empty mug, pitcher, full mug}, xtick=data, enlarge x limits=0.25,
+  ylabel={$w$ [$10^{-3}$\,m$^3$]}, point meta=rawy,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
+  nodes near coords, every node near coord/.append style={font=\tiny}]
+  \addplot[fill=tTwo!50, draw=none] coordinates {(empty mug,22.8) (pitcher,21.9) (full mug,24.3)};
+  \addplot[fill=tTwo,    draw=none] coordinates {(empty mug,68.7) (pitcher,28.8) (full mug,61.0)};
+  \addlegendimage{tOne, thick, dashed}
+  \draw[tOne, thick, dashed] (axis cs:empty mug,1) -- (axis cs:full mug,1);
+  \legend{minimum, median, warning threshold}
+\end{axis}
+\end{tikzpicture}
+\caption{Manipulability while holding an object (Trial~2). The minimum stays more than twenty times
+ above the kinematics node's $10^{-3}$\,m$^3$ warning threshold, so wrist tracking error is not a
+ conditioning problem.}
+\label{fig:app_manip}
+\end{figure}
+\section{Conclusion}
+\label{sec:conclusion}
+We built a simulated UR5 barista that picks, places, pours and serves, with a time-varying-payload
+dynamic model, a payload-aware computed-torque controller and a liquid model coupled to the physics.
+Two full-task trials support three conclusions. (1)~At rest a wrist F/T sensor weighs a grasped object as
+accurately as a scale (within 2\,g), and the two together detect a spill without ground truth.
+(2)~The payload model, not the gains, governs wrist accuracy: the true pitcher mass cut wrist tracking
+error by up to 98\% and prevented a leak, while a correct mass with a wrong centre of mass made the mug
+carries worse. (3)~Recording the whole task exposed failures unit tests missed: a tip-back axis that
+reversed past $90^\circ$ (fixed) and a scale baseline taken after liquid had flowed.
+
+Limitations are a 63\,g (31\%) pour overshoot from flow during the tip-back, an arm-torque estimate biased
+low by up to 56\,g, payload parameters sent once per grasp rather than as the pitcher drains, and only
+two simulated trials. Future work is to feed the online mass and centre-of-mass estimate to the
+controller throughout the pour, stop the pour early by the predicted tip-back volume, compensate the wrist
+estimate for acceleration, and repeat the trials over more runs and on hardware.
+
+%==========================================================
+\appendices
+\section{Contributions}
+\textbf{Soumaya El Mansouri.}
+% TODO(Soumaya): add contributions
+
+\textbf{Jingxuan Yang.}
+% TODO(Jingxuan): add contributions
+
+\textbf{Tracy Yang.} Closed-form inverse kinematics, manipulability and singularity analysis, the
+kinematics node, and the consolidated \texttt{kinematics.py} with its tests. Dynamic model with a
+time-varying payload (\texttt{dynamics.py}, \texttt{payload.py}) and the payload estimator.
+Computed-torque controller and quintic reference trajectories. Simulated wrist F/T sensor, scale
+and overhead camera. Liquid simulation, the three liquid estimators, pour planning about the spout
+lip, and the RGB-D object localization. Full-task data collection and the wrist-vs.-scale analysis
+of Section~\ref{sec:results}. Writing: related work, the kinematic and dynamic model sections, and
+the computed-torque, sensing, liquid, pour and localization methodology and the results sections of
+this report.
+
+\section{Use of AI Tools}
+\label{app:ai}
+An AI coding assistant (Claude Code, Anthropic) was used in the following parts of the project:
+\begin{itemize}
+    \item \textit{Liquid simulation}: implementation of the liquid model (voxelized vessels,
+          slosh, weir outflow, liquid wrench), the \texttt{liquid\_sim} node, the C++ Gazebo
+          plugin, the launch and bridge configuration, and the unit tests.
+    \item \textit{Sensing and estimation}: the three liquid estimators and the RGB-D object
+          localization.
+    \item \textit{Pour planning}: the tilt about the spout lip, and the diagnosis and fix of the
+          tip-back axis bug from the trial recordings.
+    \item \textit{Experiments}: the data collection and analysis tools (\texttt{collect\_task.py},
+          \texttt{analyze\_task.py}, \texttt{plot\_trials.py}, \texttt{weighing.py}), running the
+          trials, and extracting the reported metrics.
+\end{itemize}
+The design choices and requirements were set by the author, and all AI-generated code was
+reviewed and tested in simulation.
+
+\section{Kinematics Details}
+\label{app:kin}
+\subsection{Parameters and Conventions}
 Forward kinematics, the Jacobian, inverse kinematics, and manipulability are all implemented in \texttt{kinematics.py}, which reads its parameters from \texttt{ur5\_params.py}. We use the manufacturer's
 DH table (Table~\ref{tab:dh}), whose negative $a_2$ and $a_3$ match the joint angles reported by
 the UR controller; Kebria et al.~\cite{kebria2016} list them as positive, which describes a mirrored
@@ -298,49 +615,7 @@ with the arm pointing straight up, is $\mathbf q_{\text{home}}=[0,-\tfrac{\pi}{2
     \end{tabular}
 \end{table}
 
-\subsubsection{Jacobian}
-The geometric Jacobian $J(\mathbf q)\in\mathbb R^{6\times6}$ maps the joint velocities
-$\dot{\mathbf q}$ to the linear velocity $\mathbf v$ and angular velocity $\boldsymbol\omega$ of
-the \texttt{tool0} frame, both expressed in the base frame:
-\begin{equation}
-    \begin{bmatrix}
-        \mathbf{v}\\
-        \boldsymbol{\omega}
-    \end{bmatrix}
-    = J(\mathbf{q})\dot{\mathbf{q}}.
-\end{equation}
-For each revolute joint $i$, with $\mathbf z_{i-1}$ the unit axis of joint $i$ and
-$\mathbf p_{i-1}$ the origin of frame $i-1$ (from the DH chain), and $\mathbf p_e$ the
-\texttt{tool0} origin, the Jacobian column is
-\begin{equation}
-    J_i =
-    \begin{bmatrix}
-        \mathbf{z}_{i-1}\times
-        (\mathbf{p}_e-\mathbf{p}_{i-1})\\
-        \mathbf{z}_{i-1}
-    \end{bmatrix}.
-\end{equation}
-Here $J_v$ denotes its upper three rows (linear part). The Jacobian is
-implemented in \texttt{kinematics.py} and used for Cartesian velocity control.
-
-\subsubsection{Forward Kinematics}
-Forward kinematics computes the end-effector
-pose from the joint configuration using the
-product-of-exponentials formulation:
-\begin{equation}
-    T(\mathbf{q}) =
-    e^{[\mathcal{S}_1]\theta_1}
-    \cdots
-    e^{[\mathcal{S}_6]\theta_6}M.
-\end{equation}
-Here, $\mathcal{S}_i$ represents the screw
-axis of joint $i$, and $M$ is the home
-configuration of the end-effector.
-The resulting transformation provides the
-tool position and orientation relative to
-the robot base.
-
-\subsubsection{Inverse Kinematics}
+\subsection{Inverse Kinematics}
 \texttt{solve\_ik()} implements the closed-form solution of~\cite{kebria2016}. For a
 desired pose ${}^{0}T_6$ with tool axes $\hat{\mathbf x},\hat{\mathbf y},\hat{\mathbf z}$ and
 position $\mathbf p=[p_x,p_y,p_z]^T$ (components $\hat x_x$, $\hat x_y$, etc.), the wrist center $\mathbf p_5=\mathbf p-d_6\hat{\mathbf z}$ gives
@@ -366,45 +641,18 @@ where $r_{jk}$ is entry $(j,k)$ of the rotation ${}^{1}R_4$. The three $\pm$ cho
 to eight solutions. \texttt{solve\_ik\_closest()}
 returns the one nearest the current joint state, which keeps the arm in the same configuration branch
 between waypoints.
-
-\subsubsection{Manipulability}
-Because the UR5 Jacobian is square, Yoshikawa's measure reduces to $\lvert\det J\rvert$, which factors
-in closed form (\texttt{manipulability()}):
-\begin{equation}
-    w(\mathbf q)=\bigl|\,a_2a_3\,s_3\,s_5\,
-       (a_2c_2+a_3c_{23}+d_5s_{234})\bigr|\ \ [\text{m}^3].
-    \label{eq:manip}
-\end{equation}
-The three factors vanish at the elbow ($s_3=0$, arm fully extended or folded), wrist ($s_5=0$, axes
-4 and 6 parallel), and shoulder (wrist center on the plane of axes 1 and 2) singularities, and
-\texttt{singularities()} reports which ones are near. The home position has
-$\theta_3=\theta_5=0$ and is therefore singular ($w=0$), so the arm leaves it with joint-space
-motion. During the pour, the pitcher tilt must keep $\theta_5$ away from $0$ and $\pi$.
-
-\subsubsection{Implementation and Verification}
+\subsection{Implementation and Verification}
 \texttt{ur5\_kinematics\_node.py} publishes $w(\mathbf q)$ from \texttt{/joint\_states}, warns when
 $w<10^{-3}$\,m$^3$, and returns the closest IK solution for target poses in \texttt{base}. The unit
 tests in \texttt{test\_kinematics.py} confirm, over 300 random configurations, that every IK branch
 reproduces the target pose to within $10^{-8}$ and that Eq.~\eqref{eq:manip} matches
 $\sqrt{\det(JJ^T)}$ to within $10^{-10}$.
 
-\subsection{Dynamic Model with Time-Varying Payload}
-The arm obeys
-\begin{equation}
-    M(\mathbf q,\boldsymbol\pi_p)\ddot{\mathbf q}
-    + C(\mathbf q,\dot{\mathbf q},\boldsymbol\pi_p)\dot{\mathbf q}
-    + \mathbf g(\mathbf q,\boldsymbol\pi_p) = \boldsymbol\tau ,
-    \label{eq:eom}
-\end{equation}
-where $\boldsymbol\tau$ are the joint torques, $M$ the $6\times6$ joint-space inertia matrix,
-$C\dot{\mathbf q}$ the Coriolis and centrifugal torques, $\mathbf g$ the gravity torques, and
-$\boldsymbol\pi_p=(m_p,\ \mathbf h_p=m_p\mathbf c_p,\ I_p)$ the mass, first moment, and inertia
-(about the \texttt{tool0} origin, in \texttt{tool0}) of the grasped object, with $\mathbf c_p$ its
-centre of mass. \texttt{dynamics.py} evaluates
-Eq.~\eqref{eq:eom} with recursive Newton--Euler. The link parameters are read from the same URDF
-that Gazebo simulates, so the model and the simulation differ only in $\boldsymbol\pi_p$.
+\section{Dynamics Details}
+\label{app:dyn}
+Here $\mathbf g_0=[0,0,-g]^T$ is gravity, $[\mathbf x]_\times$ the skew-symmetric matrix of $\mathbf x$, and $E_3$ the $3\times3$ identity.
 
-\subsubsection{Payload Contribution}
+\subsection{Payload Contribution}
 Newton--Euler is linear in each body's inertial parameters, so the payload enters additively
 through the Jacobian $J$ of the kinematic model:
 \begin{align}
@@ -425,7 +673,7 @@ $\boldsymbol\omega$, $\dot{\boldsymbol\omega}$ are the linear acceleration, angu
 angular acceleration of \texttt{tool0}. Updating $\boldsymbol\pi_p$ therefore only
 changes the last link, and \texttt{set\_payload()} runs at every control step.
 
-\subsubsection{Draining Pitcher}
+\subsection{Draining Pitcher}
 We model the pitcher as a rigid shell (mass $m_s$, centre of mass $\mathbf c_s$, inertia $I_s$)
 plus a cylinder of liquid of radius $r$ (the pitcher's inner radius) and density $\rho$ standing on the inner bottom $\mathbf b$ along the pitcher axis
 $\hat{\mathbf a}$ (\texttt{payload.Pitcher}). For a remaining liquid mass $m_l(t)$, the liquid's height $h_l$, centre of mass $\mathbf c_l$ and
@@ -444,7 +692,7 @@ is slow and the liquid leaves the spout with roughly the pitcher's velocity, so 
 no thrust term and Eq.~\eqref{eq:eom} holds with $\boldsymbol\pi_p(t)$. We neglect slosh and the
 shift of the liquid's center of mass with tilt.
 
-\subsubsection{Payload Estimation}
+\subsection{Payload Estimation}
 The wrist sensor measures the force $\mathbf f$ that the wrist applies to the payload,
 $\mathbf f=m_p R^T(\mathbf a-\mathbf g_0)$ in the sensor frame, with $R={}^{0}R_6$ the sensor
 orientation from forward kinematics.
@@ -456,24 +704,15 @@ Projecting onto $\mathbf e=R^T(\mathbf a-\mathbf g_0)$ gives
 which \texttt{MassEstimator} low-pass filters at 1\,Hz~\cite{babaians2022} after subtracting the
 reading with the gripper empty. The scale, reading the mass $m_{\text{scale}}(t)$ added to it since it was tared, gives an
 independent value $m_l(t)=m_l(0)-m_{\text{scale}}(t)$,
-used to stop the pour and to check $\hat m_l$. With the upper arm vertical and the forearm horizontal,
-draining 0.8\,kg of liquid lowers the shoulder and elbow gravity torques from 22.6 to 18.8\,N\,m (17\%).
-A fixed-payload model would carry this error into the controller.
+used to stop the pour and to check $\hat m_l$.
+Unit tests (\texttt{test\_dynamics.py}) check that $M$ is positive definite and matches Eq.~(8) of~\cite{kebria2016}, that $\dot M-2C$ is skew-symmetric, that the payload torque equals $J^T\mathcal W_p$ computed independently, and that $\hat m_p$ converges to the true mass under noise and motion.
 
-\subsubsection{Verification}
-The unit tests in \texttt{test\_dynamics.py} check that
-\begin{itemize}
-    \item $M$ matches Eq.~(8) of~\cite{kebria2016} and is positive definite;
-    \item $\mathbf g$ equals the gradient of the potential energy;
-    \item $\dot M-2C$ is skew-symmetric;
-    \item the payload torque equals $J^T\mathcal W_p$ in
-          Eq.~\eqref{eq:taup}, with $J$ and $\mathcal W_p$ computed
-          independently;
-    \item $\hat m_p$ converges to the true mass under noise and motion.
-\end{itemize}
+\section{Liquid Model and Estimator Details}
+\label{app:liq}
+\subsection{Simulated Sensors}
+The wrist force includes the link's own 0.1879\,kg, which is subtracted. The scale load is $f_z/g-0.2$\,kg. The camera is 640$\times$480 with a 1.2\,rad field of view.
 
 \subsection{Liquid Model}
-\label{sec:liquid}
 Gazebo has no fluids, so the liquid is modelled outside it: a ROS node (\texttt{liquid\_sim}) coupled to a small Gazebo
 system plugin (\texttt{barista\_liquid\_gz}). Each step the node reads the pitcher and mug poses,
 advances the liquid, and pushes its load back into the physics as a wrench on the vessel links,
@@ -517,7 +756,7 @@ that tilting toward the spout retains less, that a pour conserves mass and fills
 mug, that slosh settles to the effective gravity, and the liquid wrench; it also checks that the
 RLS of Section~\ref{sec:estimators} recovers a payload from torques and does not wind up.
 
-\begin{table}[t]
+\begin{table}[H]
     \caption{Model and simulation parameters}
     \label{tab:params}
     \centering
@@ -547,435 +786,19 @@ RLS of Section~\ref{sec:estimators} recovers a payload from torques and does not
     \end{tabular}
 \end{table}
 
-\textbf{AI contribution.} The liquid simulation (model, node, Gazebo plugin, configuration and
-tests) was implemented with an AI coding assistant; see Appendix~\ref{app:ai}.
-
-%==========================================================
-\section{Control, Estimation and Planning}
-\label{sec:control}
-%==========================================================
-\subsection{Cartesian Velocity Controller}
-% Jingxuan Yang (cartesian_controller.py)
-A Jacobian-based Cartesian position controller
-is implemented to control the UR5 end-effector.
-The desired Cartesian velocity is calculated
-using proportional feedback:
+\subsection{Arm-Torque Regression}
+Quasi-statically, the payload adds $J^T[\mathbf f;\mathbf m]$ to the joint torques, where
+$\mathbf f=-m_p\mathbf g_0$ and $\mathbf m=[\mathbf g_0]_\times R\mathbf h_p$ are the force and moment the arm
+applies at \texttt{tool0}. This is linear in $\boldsymbol\theta=[m_p,\mathbf h_p^T]^T$:
 \begin{equation}
-    \mathbf{v}_d =
-    K_c(\mathbf{p}_d-\mathbf{p}),
+  \boldsymbol\tau-\boldsymbol\tau_{\text{arm}}(\mathbf q,\dot{\mathbf q})
+    =Y(\mathbf q)\boldsymbol\theta,\quad
+  Y=J^T\begin{bmatrix}-\mathbf g_0&0\\0&[\mathbf g_0]_\times R\end{bmatrix},
 \end{equation}
-where $\mathbf p_d$ and $\mathbf p$ are the desired and current tool positions and $K_c$ a
-positive gain. The corresponding joint velocities are computed
-using damped least squares:
-\begin{equation}
-    \dot{\mathbf{q}} =
-    J_v^T(J_vJ_v^T+\lambda^2I)^{-1}
-    \mathbf{v}_d,
-\end{equation}
-where $J_v$ is the translational Jacobian,
-$\lambda$ is the damping factor and $I$ the $3\times3$ identity. The resulting
-joint velocity commands are sent to Gazebo
-through \texttt{ros2\_control}. This controller was the first one
-integrated in the pipeline; the full-task trials of
-Section~\ref{sec:results} use the computed-torque controller below,
-so the Cartesian controller is not evaluated there.
-
-%----------------------------------------------------------
-% Sections below through "Object Localization": Tracy Yang
-% (git: 0f029e2 payload-aware torque controller, sim sensors, quintic trajectory;
-%       c49a4ae liquid simulation, estimators, pour planning, vision)
-%----------------------------------------------------------
-\subsection{Computed-Torque Control}
-\label{sec:ctc}
-The \texttt{dynamic\_controller} node closes the loop in joint space with the dynamic model of
-Eq.~\eqref{eq:eom}, including the payload:
-\begin{equation}
-    \boldsymbol\tau = M(\mathbf q,\boldsymbol\pi_p)\big(\ddot{\mathbf q}_d
-        + K_d\dot{\mathbf e} + K_p\mathbf e\big)
-        + C(\mathbf q,\dot{\mathbf q},\boldsymbol\pi_p)\dot{\mathbf q}
-        + \mathbf g(\mathbf q,\boldsymbol\pi_p),
-    \label{eq:ctc}
-\end{equation}
-with $\mathbf q_d(t)$ the reference trajectory, $\mathbf e=\mathbf q_d-\mathbf q$ the tracking
-error, and $K_p$, $K_d$ diagonal gain matrices (equal for all joints). With an exact model every joint error obeys
-$\ddot e+K_d\dot e+K_pe=0$; we use $K_p=\omega_n^2$, $K_d=2\zeta\omega_n$ with
-$\omega_n=20$\,rad/s and $\zeta=1$ (critically damped). The bracket is a commanded acceleration,
-so Eq.~\eqref{eq:ctc} costs one recursive Newton--Euler pass. Torques are saturated at the UR5
-limits (150\,N\,m for joints 1--3, 28\,N\,m for joints 4--6) and sent to a
-\texttt{forward\_effort\_controller} at 200\,Hz. The grasped object arrives on
-\texttt{\textasciitilde/payload} as a \texttt{geometry\_msgs/Inertia} in \texttt{tool0} and is
-written into $\boldsymbol\pi_p$ with \texttt{set\_payload()}; setting \texttt{use\_payload:=false}
-gives a fixed-payload baseline in which the object is an unmodelled load. If joint states are
-older than 0.1\,s the node falls back to gravity compensation.
-
-The weakness of Eq.~\eqref{eq:ctc} is visible here: the closed-loop stiffness of joint $i$ is
-roughly $M_{ii}K_p$. For the distal wrist, $M_{66}$ is of order $10^{-3}$\,kg\,m$^2$, so an
-unmodelled payload torque of a few tenths of a newton-metre produces an error of tenths of a
-radian. This makes the payload model, not the gains, the main lever on wrist accuracy
-(Section~\ref{sec:res-tracking}).
-
-\textbf{Reference trajectories.} Waypoints from the planner are joined by a piecewise
-quintic spline (\texttt{trajectory.Spline}) that matches position, velocity and acceleration at
-both ends of each segment, so $\mathbf q_d$ is $C^2$ and $\ddot{\mathbf q}_d$ in
-Eq.~\eqref{eq:ctc} is continuous. Missing waypoint velocities are the average of the neighbouring
-slopes, set to zero at the ends and wherever a joint reverses direction so the reference never
-overshoots a waypoint. A new trajectory blends in from the current reference. The unit tests
-(\texttt{test\_controller.py}, 11 tests) check that the spline hits its waypoints and boundary
-conditions with derivatives matching finite differences, that zero error reduces
-Eq.~\eqref{eq:ctc} to inverse dynamics, torque saturation, tracking with an exact model, that the
-steady-state error under an unmodelled load matches the stiffness prediction, and that updating
-the payload removes the error a draining pitcher otherwise causes.
-
-\subsection{Liquid Mass Estimation}
-\label{sec:estimators}
-\texttt{liquid\_estimator} reports the liquid remaining in the pitcher three independent ways:
-\begin{itemize}
-    \item \textit{Wrist}: the F/T mass estimate of the payload-estimation subsection,
-          $\hat m_l=\hat m_p-m_s$, with $m_s=0.402$\,kg the Gazebo shell mass.
-    \item \textit{Arm torques}: quasi-statically, the payload adds
-          $J^T[\mathbf f;\mathbf m]$ to the joint torques, where $\mathbf f=-m_p\mathbf g_0$ and
-          $\mathbf m=[\mathbf g_0]_\times R\mathbf h_p$ are the force and moment the arm applies at
-          \texttt{tool0}. This is linear in $\boldsymbol\theta=[m_p,\mathbf h_p^T]^T$:
-          \begin{equation}
-            \boldsymbol\tau-\boldsymbol\tau_{\text{arm}}(\mathbf q,\dot{\mathbf q})
-              =Y(\mathbf q)\boldsymbol\theta,\quad
-            Y=J^T\begin{bmatrix}-\mathbf g_0&0\\0&[\mathbf g_0]_\times R\end{bmatrix},
-          \end{equation}
-          where $Y(\mathbf q)\in\mathbb R^{6\times4}$ is the regressor, and $\boldsymbol\theta$
-          is tracked by recursive least squares with forgetting factor
-          0.995, using the computed-torque commands as $\boldsymbol\tau$. At a fixed pose $Y$ has
-          rank 3 (a COM offset along gravity makes no torque), so the covariance trace is capped
-          to stop wind-up.
-    \item \textit{Scale}: $\hat m_l=m_l(0)-m_{\text{scale}}$, with the scale tared with the
-          empty mug on it. It measures what reached the mug, not what left the pitcher.
-\end{itemize}
-The held mass seen by the wrist is also published on its own (\texttt{/liquid/held\_mass}), which
-the weighing experiment uses.
-
-\subsection{Pour Motion}
-\label{sec:pour}
-The pitcher is tilted about a horizontal axis through its spout lip, perpendicular to the spout,
-so the lip, and with it the stream, stays fixed over the mug while the body tips. \texttt{over\_cup()}
-first carries the upright pitcher so that the lip is above the mug centre and the pitcher bottom
-is 3\,cm above the rim; \texttt{pour()} then rotates the tool pose about the lip axis in 20 steps,
-each converted to joints by the planner's IK. Tipping back is the same motion with a negative
-angle. In the first trial this exposed a bug: the tilt axis was computed as
-$\hat{\mathbf z}\times\mathbf s_{xy}$ from the horizontal part $\mathbf s_{xy}$ of the spout
-direction $\mathbf s$ (from the pitcher axis to the lip, in the base frame),
-which reverses once the pitcher is past $90^\circ$, so ``tipping back'' from the
-$1.6$\,rad pour angle continued the tilt. The axis is now taken from the pitcher's own axes,
-$\hat{\mathbf a}\times\mathbf s$ with $\hat{\mathbf a}$ the pitcher axis, which is unchanged by the tilt; a regression test tilts to
-$110^\circ$ and back and requires the pitcher to end upright (\texttt{test\_pour.py}).
-
-\subsection{Object Localization}
-\texttt{vision\_node} localizes the mug and pitcher in the overhead RGB-D image at 2\,Hz. The depth
-image is back-projected to world points through the camera intrinsics and the
-\texttt{world}$\to$camera transform. Colour masks separate the red mug and the unsaturated pitcher,
-and points below $z=0.79$\,m (the table and the scale plate) are removed. Each blob is hole-filled
-(the open top shows the inside) and its centre is the peak of the distance transform, which
-ignores the handle and spout and is scored against the expected rim radius. The blob pixel
-farthest from that centre marks the handle or spout and gives the yaw. The output is the base
-centre and yaw on \texttt{/vision/\{cup,pitcher\}/pose}, which the task uses for every grasp.
-
-% TODO(Soumaya): task planner / state machine (barista_task.py, planner.py), Gazebo world and
-%                DetachableJoint grasping; 
-% TODO(Jingxuan): Cartesian planner updates).
-
-%==========================================================
-\section{Results and Discussion}
-\label{sec:results}
-%==========================================================
-
-\subsection{Setup}
-We ran the complete task of Section~\ref{sec:method} (mug to scale, pour, pitcher back, serve) in
-Gazebo with the computed-torque controller and the liquid simulation, starting from a fresh world
-with 0.300\,kg of liquid in the pitcher and a 0.200\,kg pour target. \texttt{collect\_task.py} runs
-the task node while recording a rosbag of joint states, controller reference and tracking error,
-both force sensors, the three liquid estimates, the liquid ground truth, and the grasp
-attach/detach events. \texttt{analyze\_task.py} extracts the results below from the bag. All times
-are simulation time; a run takes about 90\,s of simulated time (real-time factor 0.2--0.4).
-
-Two trials were run:
-\begin{itemize}
-    \item \textbf{Trial 1} (as integrated): the task sends the controller the nominal payload
-          masses written in the task node, 0.18\,kg for the mug and 0.16\,kg for the pitcher.
-    \item \textbf{Trial 2}: the masses Gazebo actually simulates, 0.349\,kg for the mug and
-          $0.402+0.300=0.702$\,kg for the full pitcher, and the corrected tip-back axis
-          (Section~\ref{sec:pour}). The centre of mass sent with each payload is the same
-          geometric estimate in both trials.
-\end{itemize}
-
-\subsection{Wrist F/T vs.\ Scale}
-\label{sec:res-weigh}
-Each hand-off is weighed by both sensors as a step change while the arm is stationary, so neither
-needs an absolute zero. The wrist value is the held mass during a pause with the object in the air
-(the grasp and place poses are excluded because the object rests on a surface there), minus the
-empty-hand reading just before the grasp. The scale value is the settled load before and after the
-object arrives or leaves. Arm pauses are detected from the controller reference (zero commanded
-velocity). Table~\ref{tab:weigh} lists the results; Fig.~\ref{fig:weigh} shows each sensor's
-error at the hand-offs (top) and the pour itself (bottom).
-
-\begin{table}[t]
-    \caption{Mass measured at each hand-off [g]}
-    \label{tab:weigh}
-    \centering
-    \small
-    \begin{tabular}{@{}llrrr@{}}
-        \toprule
-        Trial & Quantity        & Wrist  & Scale  & Truth \\
-        \midrule
-        1     & empty mug       & 348.6  & 348.8  & 349.0 \\
-              & pitcher + liquid& 700.5  & --     & 702.0 \\
-              & poured          & 296.7  & 267.3  & 267.3 \\
-              & \ \ spilled     & --     & --     & 29.7  \\
-              & full mug        & 615.6  & 616.2  & 616.3 \\
-        \midrule
-        2     & empty mug       & 348.6  & 348.8  & 349.0 \\
-              & pitcher + liquid& 700.5  & --     & 702.0 \\
-              & poured          & 262.5  & 262.9  & 262.9 \\
-              & \ \ spilled     & --     & --     & 0.0   \\
-              & full mug        & 611.2  & 611.7  & 611.9 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=0.9\textwidth]{figures/weighing_trials.png}
-    \caption{Wrist F/T vs.\ scale in both trials. \textbf{Top:} error of each sensor at each
-        hand-off with the arm still, against what that sensor physically measures (for the pour,
-        the wrist against the liquid that left the pitcher and the scale against the liquid that
-        reached the mug); every point is within $\pm2$\,g. \textbf{Bottom:} the pour. The wrist
-        estimates the liquid that has left the pitcher and the scale the liquid that has reached
-        the mug; the shaded band between the two truths is the spill. In Trial~1 liquid starts
-        flowing before the tilt is commanded, overshoots the 200\,g target, and the two sensors
-        separate by the spill; in Trial~2 flow starts only once the tilt brings the surface to the
-        spout, and the curves coincide. The wrist trace is noisy while the arm moves because the
-        estimate assumes zero acceleration.}
-    \label{fig:weigh}
-\end{figure*}
-
-With the arm still, the two sensors agree with each other and with the truth to within 2\,g on
-every hand-off, in both trials. The wrist reads the full pitcher 1.5\,g light. On the empty and
-full mug the wrist is within 1\,g of the scale, so in simulation a wrist F/T sensor can weigh a
-grasped object as well as a scale can. The pour row shows what the two sensors measure
-differently: the wrist measures what \emph{left} the pitcher, and the scale measures what
-\emph{reached} the mug. In Trial~1 they differ by 29.4\,g, which matches the 29.7\,g that spilled.
-In Trial~2 nothing spilled and they agree to 0.4\,g. Comparing the two sensors therefore detects
-a spill without any ground truth, which neither sensor can do alone.
-
-Both sensors are accurate only at rest. The wrist estimate assumes zero acceleration, so while an
-object is carried 95\% of its samples are within 18\,g (Trial~1) and 13\,g (Trial~2) of the truth,
-with peaks of 53 and 37\,g. The scale briefly reads up to about 1\,kg while the mug is pressed onto
-the plate just before release, and settles within 0.15\,s afterwards.
-
-\subsection{Pour Termination}
-\label{sec:res-pour}
-The pour stops when the scale gain since the start of the tilt reaches the 0.2\,kg target.
-\textbf{Trial~1 failed}: the mug received 267\,g and 30\,g spilled, emptying the pitcher. The bag
-shows two compounding causes:
-\begin{enumerate}
-    \item \textit{Leak before the tilt.} 178\,g flowed while the pitcher was being lowered over the
-          mug ($t=33.4$--$36.3$\,s), before any tilt was commanded (Fig.~\ref{fig:weigh},
-          bottom left). With the pitcher modelled at
-          0.16\,kg instead of 0.70\,kg, the wrist joints oscillated by about $\pm0.1$\,rad
-          (Section~\ref{sec:res-tracking}). The most likely explanation is that this oscillation
-          drove the slosh model over the spout, but we did not isolate it. Because the task records
-          its scale baseline just before the tilt, after the leak, the tilt itself added only 87\,g,
-          the 0.2\,kg target was never reached, and the wait timed out.
-    \item \textit{Tip-back in the wrong direction.} The pour angle of 1.6\,rad is just past
-          $90^\circ$, which reversed the tilt axis (Section~\ref{sec:pour}), so ``tipping back''
-          turned the pitcher upside down.
-\end{enumerate}
-\textbf{Trial~2 succeeded}: no liquid moved before the tilt (Fig.~\ref{fig:weigh}, bottom right), and flow ran from $t=40.4$ to
-$43.3$\,s. The scale reached the target at $t=41.9$\,s, the pitcher was tipped back upright,
-and nothing spilled. The mug nevertheless received 262.9\,g, an overshoot of 63\,g (31\%). That
-liquid flowed during the 1.4\,s it took to tip back: at the stop the flow was about
-0.1\,kg/s, and tipping back about the lip only lowers it gradually. To meet the target, the stop
-must anticipate the remaining flow, for example by stopping at the target minus the expected
-tip-back volume, or the tip-back must be faster.
-
-\subsection{Payload Model and Tracking}
-\label{sec:res-tracking}
-\begin{table}[t]
-    \caption{RMS joint tracking error [mrad], worst joint (max in parentheses)}
-    \label{tab:track}
-    \centering
-    \small
-    \begin{tabular}{@{}lrr@{}}
-        \toprule
-        Phase                               & Trial 1         & Trial 2        \\
-        \midrule
-        empty hand                          & 3.3 (83)        & 7.6 (159)      \\
-        empty mug held                      & 144 (195)       & 176 (213)      \\
-        pitcher, carry before tilt          & 88 (249)        & 61 (73)        \\
-        \ \ wrist 1 / wrist 2 (RMS)         & 67 / 36         & 1.3 / 10       \\
-        pitcher, whole hold                 & 511 (2664)      & 136 (225)      \\
-        full mug held                       & 55 (63)         & 99 (120)       \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-Table~\ref{tab:track} lists the tracking error by phase. With an empty hand all joints track to a
-few milliradians. The proximal joints (1--3) stay below 5\,mrad RMS throughout both trials, because
-their stiffness $M_{ii}K_p$ is large. The error is concentrated in the wrist joints, as predicted in
-Section~\ref{sec:ctc}, and wrist~3 is the worst joint in every held phase except the full mug in
-Trial~1 (wrist~1).
-
-The pitcher carry before the tilt isolates the payload model, since the trials differ there only
-in the mass sent to the controller. Using the true 0.70\,kg instead of 0.16\,kg cut the wrist~1
-error from 67 to 1.3\,mrad RMS, wrist~2 from 36 to 10\,mrad, and the wrist~3 peak from 249 to
-73\,mrad, which also removed the oscillation that caused the leak in Trial~1. Over the whole
-pitcher hold the improvement is larger (511$\to$136\,mrad), but there it also includes the tip-back
-fix: in Trial~1 the inverted pitcher forced a wrist flip on the way back to the table, which gave
-the 2.66\,rad peak.
-
-The correct mass alone is not enough. For the mugs, Trial~2's correct masses increased the error
-(144$\to$176 and 55$\to$99\,mrad). The centre of mass sent with the payload is a geometric guess
-(half the object height below the grasp, one radius out from the tool). Multiplying a larger mass
-by a misplaced centre of mass produces a larger wrong gravity torque, and wrist~3 is too compliant
-to absorb it. The remaining 61\,mrad on wrist~3 while carrying the pitcher in Trial~2 has the same
-cause. The next step is to send the shell's measured inertial parameters
-(Section~\ref{sec:model}, \texttt{FULL\_PITCHER}) or the arm-torque RLS estimate of
-$[M,\mathbf h]$, which includes the centre of mass and tracks the draining liquid.
-
-\subsection{Manipulability along the Task}
-\label{sec:res-manip}
-\begin{table}[t]
-    \caption{Manipulability $w$ (Eq.~\eqref{eq:manip}) and smallest singularity factor along
-        the recorded joint trajectory, Trial~2 (Trial~1 in parentheses where different)}
-    \label{tab:manip}
-    \centering
-    \small
-    \begin{tabular}{@{}lrrrrr@{}}
-        \toprule
-        Phase          & \multicolumn{2}{c}{$w$ [$10^{-3}$\,m$^3$]} & $\min|s_3|$ & $\min|s_5|$ & shoulder \\
-                       & min           & median          &             &             & min [m]  \\
-        \midrule
-        start to 1st grasp & 0             & 0.1 (0.7)       & 0           & 0           & 0        \\
-        empty mug held & 22.8 (22.5)   & 68.7 (67.1)     & 0.64        & 0.88        & 0.24     \\
-        pitcher held   & 21.9 (21.5)   & 28.8 (34.3)     & 0.79        & 0.68 (0.67) & 0.24     \\
-        full mug held  & 24.3 (24.8)   & 61.0 (62.4)     & 0.64        & 0.92        & 0.25     \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-Table~\ref{tab:manip} evaluates the manipulability of Eq.~\eqref{eq:manip} and its three
-singularity factors on the recorded joint states (every 50\,ms). The only singular configuration
-the arm visits is the home pose at the start and end of the task, which is singular by design
-($\theta_3=\theta_5=0$) and is left and entered with joint-space moves, as planned in
-Section~\ref{sec:model}. While it holds an object the arm never comes near a singularity:
-$w\ge0.0215$\,m$^3$, more than twenty times the $10^{-3}$\,m$^3$ warning threshold of the
-kinematics node. The pitcher hold is the least dexterous phase (median $w$ of 0.029--0.034\,m$^3$,
-against 0.061--0.069\,m$^3$ for the mug carries). The wrist factor $|s_5|$ stays at least 0.67, i.e.\ $\theta_5$
-remains more than $42^\circ$ from the wrist singularity throughout the pour, which satisfies the
-requirement stated with Eq.~\eqref{eq:manip}. The large wrist tracking errors of
-Section~\ref{sec:res-tracking} therefore come from the payload model, not from poor conditioning.
-
-\subsection{Liquid Estimators}
-Table~\ref{tab:est} compares the three online estimates of the liquid left in the pitcher at the
-pauses just before and after the pour.
-
-\begin{table}[t]
-    \caption{Liquid remaining in the pitcher [g]}
-    \label{tab:est}
-    \centering
-    \small
-    \begin{tabular}{@{}llrrrr@{}}
-        \toprule
-        Trial & When       & Arm torques & Wrist & Scale & Truth \\
-        \midrule
-        1     & before pour& 244         & 298   & 300   & 300   \\
-              & after pour & $-13$       & 2     & 33    & 3     \\
-        2     & before pour& 249         & 298   & 300   & 300   \\
-              & after pour & 23          & 36    & 37    & 37    \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-The wrist estimate is within 2\,g of the truth everywhere. The scale estimate is exact until
-liquid spills: in Trial~1 it reports 33\,g left in a pitcher that holds 3\,g, because spilled
-liquid never reaches the scale. The arm-torque estimate reads low by 51--56\,g with the full
-pitcher but only 14--16\,g once it is nearly empty, so its bias grows with the load. It
-regresses the commanded torques, which under computed torque include the feedback term, so the
-wrist error of Table~\ref{tab:track} biases it. It is nevertheless the only estimate that also
-yields the centre of mass the controller is missing.
-
-\subsection{Object Localization}
-Compared with Gazebo's ground-truth poses, the overhead camera localized the mug at its start pose
-to 6.8\,mm and $-3.7^\circ$ and the pitcher to 2.8\,mm and $-11.0^\circ$, identically in both
-trials. This was sufficient for every grasp. The pitcher's yaw error is the largest because its
-spout is a small feature in the depth image. The mug was missed in a single frame, most likely while
-the arm occluded it.
-
-% TODO(team): experiments (e.g. Soumaya's controller bags at 4 s / 1.5 s moves with and
-%             without payload, Jingxuan's Cartesian controller), Discussion
-
-%==========================================================
-\section{Conclusion}
-\label{sec:conclusion}
-%==========================================================
-We built a simulated UR5 barista that carries out a complete pick, place, pour and serve task in
-ROS~2 and Gazebo, together with the models it rests on: closed-form kinematics with manipulability
-analysis, Newton--Euler dynamics with a time-varying payload, a payload-aware computed-torque
-controller, and a liquid model coupled to the physics so that the sensors measure the liquid
-rather than being told about it.
-
-The full-task trials support three conclusions. First, at rest a wrist F/T sensor weighs a grasped
-object as accurately as a scale (within 2\,g of ground truth at every hand-off), and the two sensors
-are complementary: the wrist measures what leaves the pitcher and the scale what reaches the mug,
-so their difference detects a spill without ground truth. Second, the payload model, not the
-feedback gains, governs accuracy at the wrist, because computed torque makes a joint's stiffness
-proportional to its modelled inertia. Giving the controller the true pitcher mass cut wrist tracking
-error by up to 98\% and prevented a leak before the tilt, while a correct mass paired with a wrong
-centre of mass made the mug carries worse. Third, recording the whole task exposed failures that
-unit tests had missed: a tip-back axis that reversed past $90^\circ$, which we fixed, and a scale
-baseline taken after liquid had already flowed.
-
-The main limitations are a 63\,g (31\%) overshoot of the 200\,g target, caused by flow while the
-pitcher tips back; an arm-torque mass estimate biased low by up to 56\,g; payload parameters that are
-sent once per grasp rather than updated as the pitcher drains; and results from two trials in
-simulation only. Future work is to feed the online estimate of mass and centre of mass (from the
-arm-torque regression) to the controller throughout the pour, to stop the pour early by the
-predicted tip-back volume, to compensate the wrist estimate for acceleration, and to repeat the
-trials over more runs and on hardware.
-
-%==========================================================
-\appendices
-\section{Contributions}
-\textbf{Soumaya El Mansouri.}
-% TODO(Soumaya): add contributions
-
-\textbf{Jingxuan Yang.}
-% TODO(Jingxuan): add contributions
-
-\textbf{Tracy Yang.} Closed-form inverse kinematics, manipulability and singularity analysis, the
-kinematics node, and the consolidated \texttt{kinematics.py} with its tests. Dynamic model with a
-time-varying payload (\texttt{dynamics.py}, \texttt{payload.py}) and the payload estimator.
-Computed-torque controller and quintic reference trajectories. Simulated wrist F/T sensor, scale
-and overhead camera. Liquid simulation, the three liquid estimators, pour planning about the spout
-lip, and the RGB-D object localization. Full-task data collection and the wrist-vs.-scale analysis
-of Section~\ref{sec:results}. Writing: related work, the kinematic and dynamic model sections, and
-the computed-torque, sensing, liquid, pour and localization methodology and the results sections of
-this report.
-
-\section{Use of AI Tools}
-\label{app:ai}
-An AI coding assistant (Claude Code, Anthropic) was used in the following parts of the project:
-\begin{itemize}
-    \item \textit{Liquid simulation}: implementation of the liquid model (voxelized vessels,
-          slosh, weir outflow, liquid wrench), the \texttt{liquid\_sim} node, the C++ Gazebo
-          plugin, the launch and bridge configuration, and the unit tests.
-    \item \textit{Sensing and estimation}: the three liquid estimators and the RGB-D object
-          localization.
-    \item \textit{Pour planning}: the tilt about the spout lip, and the diagnosis and fix of the
-          tip-back axis bug from the trial recordings.
-    \item \textit{Experiments}: the data collection and analysis tools (\texttt{collect\_task.py},
-          \texttt{analyze\_task.py}, \texttt{plot\_trials.py}, \texttt{weighing.py}), running the
-          two trials, and extracting the reported metrics.
-\end{itemize}
-The design choices and requirements were set by the author, and all AI-generated code was
-reviewed and tested in simulation.
+where $Y(\mathbf q)\in\mathbb R^{6\times4}$ is the regressor, and $\boldsymbol\theta$ is tracked by recursive
+least squares with forgetting factor 0.995, using the computed-torque commands as $\boldsymbol\tau$. At a
+fixed pose $Y$ has rank 3 (a COM offset along gravity makes no torque), so the covariance trace is capped to
+stop wind-up. The held mass seen by the wrist is also published on its own (\texttt{/liquid/held\_mass}).
 
 %==========================================================
 \begin{thebibliography}{1}
