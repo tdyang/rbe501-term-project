@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<sdf version="1.11">
+  <!-- Empty static model that only carries the liquid shim system (src/LiquidSystem.cc),
+       so the team's world file needs no edit. -->
+  <model name="liquid_system">
+    <static>true</static>
+    <link name="link"/>
+    <!-- scale readout: models/scale at world (-0.4, 0, 0.75), 0.2 kg plate above its load cell -->
+    <plugin filename="BaristaLiquidSystem" name="barista_liquid_gz::LiquidSystem">
+      <scale_topic>/scale/wrench</scale_topic>
+      <tare>0.2</tare>
+      <label_pos>-0.4 0 1.0</label_pos>
+    </plugin>
+  </model>
+</sdf>

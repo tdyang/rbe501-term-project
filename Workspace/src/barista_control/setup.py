@@ -18,8 +18,17 @@ setup(
     license='TODO',
     entry_points={
         'console_scripts': [
-            'ur5_kinematics_node = barista_control.ur5_kinematics_node:main',
-            'cartesian_controller = barista_control.controller:main',
+            'ur5_kinematics_node = barista_control.nodes.ur5_kinematics_node:main',
+            'cartesian_controller = barista_control.nodes.cartesian_controller:main',
+            'dynamic_controller = barista_control.nodes.dynamic_controller:main',
+
+            'liquid_sim = barista_control.nodes.liquid_sim:main',
+            'liquid_estimator = barista_control.nodes.liquid_estimator:main',
+            'vision_node = barista_control.nodes.vision_node:main',
+            'liquid_plot = barista_control.nodes.liquid_plot:main',
+
+            'barista_task = barista_control.nodes.barista_task:main',
+
         ],
     },
 )

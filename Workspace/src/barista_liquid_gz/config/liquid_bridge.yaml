@@ -1,0 +1,12 @@
+# liquid_sim -> Gazebo shim (src/LiquidSystem.cc)
+- ros_topic_name: /liquid/wrench
+  gz_topic_name: /liquid/wrench
+  ros_type_name: ros_gz_interfaces/msg/EntityWrench
+  gz_type_name: gz.msgs.EntityWrench
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /liquid/visual
+  gz_topic_name: /liquid/visual
+  ros_type_name: ros_gz_interfaces/msg/Float32Array
+  gz_type_name: gz.msgs.Float_V
+  direction: ROS_TO_GZ

@@ -4,6 +4,11 @@
     <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
     <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
     <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <!-- sensors: camera (rendering) and force/torque (wrist, scale) -->
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-forcetorque-system" name="gz::sim::systems::ForceTorque"/>
 
     <!-- <light type="directional" name="sun">
       <pose>0 0 10 0 0 0</pose>
@@ -27,13 +32,22 @@
     
     <include>
       <uri>model://cup</uri>
-      <pose>-1 -0.3 0.751 0 0 3.14</pose>
+      <pose>-0.6 -0.3 0.751 0 0 1.57</pose>
     </include>
 
     <include>
       <uri>model://pitcher</uri>
-      <pose>-1 0.3 0.751 0 0 3.14</pose>
+      <pose>-0.6 0.3 0.751 0 0 -1.57</pose>
     </include>
-   
+
+    <include>
+      <uri>model://scale</uri>
+      <pose>-0.4 0.0 0.75 0 0 0</pose>
+    </include>
+
+    <include>
+      <uri>model://overhead_camera</uri>
+      <pose>-0.6 0 2.0 0 0 0</pose>
+    </include>
   </world>
 </sdf>
