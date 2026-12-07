@@ -108,10 +108,14 @@ the appendices.
     \label{fig:arm_gazebo}
 \end{figure}
 
+The Gazebo cafÃ© scene (Figure~\ref{fig:arm_gazebo}) places the UR5 on a
+0.75\,m-high table, with the mug and pitcher on opposite sides of the scale.
+An overhead RGB-D camera observes the workspace. Each trial starts with
+the same object poses.
+
 The test sequence is a complete beverage-preparation task in which the arm
 carries three different payloads: an empty mug, a pitcher whose mass
-decreases during the pour, and a filled mug. The Gazebo workspace, Figure \ref{fig:arm_gazebo}, consists of a
-table holding the mug, the pitcher of coffee, and a scale. Starting from a
+decreases during the pour, and a filled mug. Starting from a
 fixed home configuration clear of the table, the arm performs the following
 steps:
 
@@ -119,28 +123,59 @@ steps:
     \item \textit{Mug pick-up:} the camera localizes the mug
           and the arm grasps it.
     \item \textit{Mug placement:} the arm places the mug on the scale and
-          releases it.
+          releases it. The task node then tares the scale estimate through
+          the \texttt{/liquid\_estimator/tare} service.
     \item \textit{Pitcher pick-up:} the camera localizes the pitcher, the arm
           grasps it, and the wrist force/torque sensor measures its initial
           mass.
     \item \textit{Pour:} the arm positions the pitcher above the mug and tilts
-          it while the wrist sensor tracks the pitcher's mass. The pour ends when the
-          scale reports the target mass, at which point the arm returns the
-          pitcher upright.
-    \item \textit{Pitcher return:} the arm sets the empty pitcher down on the
+          it while the wrist sensor tracks the pitcher's mass. When the scale
+          reaches the target mass, the arm begins tipping the pitcher upright.
+    \item \textit{Pitcher return:} the arm sets the pitcher down on the
           table and releases it.
     \item \textit{Serving:} the arm grasps the filled mug and places it at a
           serving location.
 \end{enumerate}
-Each grasp follows the same pre-grasp pose near
-the object, approaches it, grasps it, and lifts it clear of the surface.
+
+For each grasp, the arm moves to a pre-grasp pose and approaches the vessel
+from the side. Before lifting, \texttt{barista\_task} publishes an attach
+command on \texttt{/cup/attach} or \texttt{/pitcher/attach}.
+\texttt{ros\_gz\_bridge} passes the command to Gazebo's
+\texttt{DetachableJoint} plugin, which fixes the vessel to
+\texttt{wrist\_3\_link} so its load is transmitted through the wrist.
+After lowering the vessel, the task publishes on the corresponding detach
+topic and retreats.
 
 \subsection{Pipeline}
-The system runs in ROS~2 Jazzy with Gazebo Harmonic; the arm is driven through \texttt{ros2\_control} and
-the other topics cross through \texttt{ros\_gz\_bridge}. Four stages (Fig.~\ref{fig:pipeline}) run in
-sequence: a state machine decides when to grasp, release and stop the pour; inverse kinematics turns
-target poses into a joint trajectory; the controller tracks it with the grasped object's inertial
-parameters updated at each grasp and release; and three sensors observe the task.
+The system is implemented in ROS~2 Jazzy with Gazebo Harmonic. The
+simulation contains the UR5 arm, the table with the mug, pitcher, and
+scale, a camera, and a wrist force/torque sensor; the arm is driven through
+\texttt{ros2\_control}, and the remaining simulator topics are exchanged
+with ROS~2 through \texttt{ros\_gz\_bridge}. The pipeline consists of four
+stages:
+
+\begin{enumerate}
+    \item \textit{Task sequencing.} \texttt{barista\_task} coordinates the
+          pick, place, pour, and serve stages. Most transitions follow the
+          commanded motion duration and a 0.5\,s settling interval. During the
+          pour, the node reads \texttt{/scale/wrench} and tips the pitcher
+          back when the target mass is reached or the pour times out.
+    \item \textit{Motion planning.} \texttt{planner.py} generates waypoints
+          for approach, lift, lowering, and retreat. At each Cartesian
+          waypoint it chooses the inverse-kinematics solution closest to the
+          preceding joint configuration. The planner samples the interpolated
+          path to check table clearance. The task publishes the timed waypoints
+          on \texttt{/dynamic\_controller/}\allowbreak\texttt{joint\_trajectory}.
+    \item \textit{Control.} \texttt{dynamic\_controller} tracks the joint
+          reference using measured \texttt{/joint\_states}. At grasp and
+          release, the task sends the object mass and estimated centre of mass,
+          or clears the load, on \texttt{/dynamic\_controller/payload}.
+    \item \textit{Sensing.} \texttt{vision\_node} publishes vessel poses on
+          \mbox{\texttt{/vision/cup/pose}} and \mbox{\texttt{/vision/pitcher/pose}}.
+          The task transforms these poses from the world frame to the robot
+          base frame. The wrist force/torque sensor estimates the held mass,
+          while the scale measures the mass delivered to the mug.
+\end{enumerate}
 
 \begin{figure}[H]
 \centering
@@ -175,8 +210,9 @@ parameters updated at each grasp and release; and three sensors observe the task
 \label{fig:pipeline}
 \end{figure}
 
-Joint states from the measurements are fed back to the controller and the state machine
-at each control step as seen in Figure~\ref{fig:pipeline}.
+The task seeds the next plan with the commanded joint configuration
+published on \texttt{/dynamic\_controller/reference}
+(Figure~\ref{fig:pipeline}).
 
 \subsection{Simulated Sensors}
 \label{sec:sensors}
@@ -369,6 +405,7 @@ simulated time). \textbf{Trial~1} sent the controller the nominal payload masses
         estimate assumes zero acceleration.}
     \label{fig:weigh}
 \end{figure*}
+
 With the arm still, both sensors weighed every hand-off to within 2\,g of the truth in both trials
 (Table~\ref{tab:weigh}, Fig.~\ref{fig:weigh}). They differ during the pour: the wrist sees what \emph{left}
 the pitcher and the scale what \emph{reached} the mug. In Trial~1 they differed
@@ -414,66 +451,42 @@ pre-tilt flow and no spill, but the mug received 262.9\,g, a 63\,g (31\%) oversh
 so the stop must anticipate it, for example by stopping at the target minus the expected tip-back volume.
 
 \begin{figure}[H]
-\centering
-\begin{tikzpicture}
-\begin{axis}[rbe, xbar stacked, width=\columnwidth, height=3.4cm, bar width=11pt,
-  xmin=0, xmax=340, ymin=-0.6, ymax=1.6, ytick={0,1}, yticklabels={Trial 1,Trial 2},
-  xlabel={Mass poured [g]}, legend style={at={(0.5,1.05)}, anchor=south, legend columns=-1,
-  font=\scriptsize, draw=none}, clip=false]
-  \addplot[fill=tTwo!70, draw=none] coordinates {(267.3,0) (262.9,1)};
-  \addplot[fill=tOne!80, draw=none] coordinates {(29.7,0) (0,1)};
-  \legend{reached mug, spilled}
-  \draw[thick, dashed] (axis cs:200,-0.6) -- (axis cs:200,1.6);
-  \node[font=\scriptsize, anchor=west] at (axis cs:268,1) {$+63$\,g (31\%)};
-  \node[font=\scriptsize, anchor=west, inner sep=1pt] at (axis cs:203,0.5) {target 200\,g};
-\end{axis}
-\end{tikzpicture}
-\caption{Pour outcome against the 200\,g target (dashed). Trial~1 emptied the pitcher, losing
- 29.7\,g; Trial~2 spilled nothing but overshot by 63\,g because liquid kept flowing during the tip-back.}
-\label{fig:app_pour}
+    \centering
+    \begin{tikzpicture}
+    \begin{axis}[rbe, xbar stacked, width=\columnwidth, height=3.4cm, bar width=11pt,
+    xmin=0, xmax=340, ymin=-0.6, ymax=1.6, ytick={0,1}, yticklabels={Trial 1,Trial 2},
+    xlabel={Mass poured [g]}, legend style={at={(0.5,1.05)}, anchor=south, legend columns=-1,
+    font=\scriptsize, draw=none}, clip=false]
+    \addplot[fill=tTwo!70, draw=none] coordinates {(267.3,0) (262.9,1)};
+    \addplot[fill=tOne!80, draw=none] coordinates {(29.7,0) (0,1)};
+    \legend{reached mug, spilled}
+    \draw[thick, dashed] (axis cs:200,-0.6) -- (axis cs:200,1.6);
+    \node[font=\scriptsize, anchor=west] at (axis cs:268,1) {$+63$\,g (31\%)};
+    \node[font=\scriptsize, anchor=west, inner sep=1pt] at (axis cs:203,0.5) {target 200\,g};
+    \end{axis}
+    \end{tikzpicture}
+    \caption{Pour outcome against the 200\,g target (dashed). Trial~1 emptied the pitcher, losing
+    29.7\,g; Trial~2 spilled nothing but overshot by 63\,g because liquid kept flowing during the tip-back.}
+    \label{fig:app_pour}
 \end{figure}
 
 \subsection{Payload Model and Tracking}
 \label{sec:res-tracking}
-Tracking error concentrates in the wrist joints, as predicted; joints 1--3 stay below 5\,mrad RMS in
-both trials (Fig.~\ref{fig:app_track}a). In the pitcher carry before the tilt the trials differ only in the
-mass sent to the controller, and the true 0.70\,kg cut wrist~1 error from 67 to 1.3\,mrad RMS, wrist~2 from
-36 to 10\,mrad and the wrist~3 peak from 249 to 73\,mrad (Fig.~\ref{fig:app_track}b). It also removed the oscillation
-behind the Trial~1 leak. The correct mass alone is not enough: mug carries got worse (144$\to$176 and
-55$\to$99\,mrad) because the centre of mass we send is a geometric guess, and a larger mass times a
-wrong centre of mass is a larger wrong torque. Sending the measured inertial parameters or the
-arm-torque estimate of mass and centre of mass is the next step.
-
+To measure tracking under load, \texttt{collect\_pitcher.py} commanded the
+arm from home to the pitcher hover pose and back, with and without a
+payload. The two runs followed nearly identical joint references with a
+commanded duration of 1.5\,s per leg. The script recorded joint states,
+the controller reference, and position error on
+\texttt{/dynamic\_controller/tracking\_error}. Peak absolute joint position
+error during motion increased from $0.15^\circ$ unloaded to $5.17^\circ$ under load
+(Figure~\ref{fig:pitcher-hover-tracking}). The largest differences occurred at the wrist.
+Wrist~1 retained an error of about $-3.47^\circ$ during the loaded stationary hover,
+consistent with a residual gravity torque.
 \begin{figure}[H]
-\centering
-\begin{tikzpicture}
-\begin{axis}[rbe, xbar, xmode=log, xmin=1, xmax=1500, width=0.72\columnwidth, height=5.4cm,
-  bar width=4.5pt, y dir=reverse, symbolic y coords={empty hand, empty mug, pitcher carry,
-  pitcher whole hold, full mug}, ytick=data,
-  xlabel={(a) RMS tracking error, worst joint [mrad]}, point meta=rawx,
-  nodes near coords, every node near coord/.append style={font=\tiny},
-  legend style={at={(0.5,1.04)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
-  enlarge y limits=0.12]
-  \addplot[fill=tOne!80, draw=none] coordinates {(3.3,empty hand) (144,empty mug) (88,pitcher carry) (511,pitcher whole hold) (55,full mug)};
-  \addplot[fill=tTwo!70, draw=none] coordinates {(7.6,empty hand) (176,empty mug) (61,pitcher carry) (136,pitcher whole hold) (99,full mug)};
-  \legend{Trial 1 (0.16\,kg sent), Trial 2 (true mass)}
-\end{axis}
-\end{tikzpicture}
-
-\vspace{6pt}
-\begin{tikzpicture}
-\begin{axis}[rbe, xbar, xmode=log, xmin=1, xmax=600, width=0.72\columnwidth, height=3.6cm,
-  bar width=5pt, y dir=reverse, symbolic y coords={wrist 1 RMS, wrist 2 RMS, wrist 3 peak},
-  ytick=data, xlabel={(b) Pitcher carry before tilt [mrad]}, point meta=rawx,
-  nodes near coords, every node near coord/.append style={font=\tiny}, enlarge y limits=0.25]
-  \addplot[fill=tOne!80, draw=none] coordinates {(67,wrist 1 RMS) (36,wrist 2 RMS) (249,wrist 3 peak)};
-  \addplot[fill=tTwo!70, draw=none] coordinates {(1.3,wrist 1 RMS) (10,wrist 2 RMS) (73,wrist 3 peak)};
-\end{axis}
-\end{tikzpicture}
-\caption{Joint tracking error, log scale. (a)~By phase. (b)~In this phase the trials differ only in
- the payload mass sent to the controller; wrist~1 error falls from 67 to 1.3\,mrad. Mug carries got
- worse in Trial~2 because the assumed centre of mass is wrong.}
-\label{fig:app_track}
+    \centering
+    \includegraphics[width=\columnwidth]{figures/pitcher-hover-tracking.png}
+    \caption{Gazebo sim: UR5 Arm at home position on cafe table with mug and pitcher within reach.}
+    \label{fig:pitcher-hover-tracking}
 \end{figure}
 
 \subsection{Manipulability, Estimators and Localization}
@@ -483,56 +496,56 @@ object $w\ge0.0215$\,m$^3$, more than twenty times the warning threshold, and $\
 $42^\circ$ from the wrist singularity (Fig.~\ref{fig:app_manip}). The wrist errors therefore come from the payload
 model, not from conditioning.
 
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}
+    \begin{axis}[rbe, ybar, width=\columnwidth, height=4.8cm, bar width=12pt, ymode=log, ymin=0.5, ymax=200,
+    symbolic x coords={empty mug, pitcher, full mug}, xtick=data, enlarge x limits=0.25,
+    ylabel={$w$ [$10^{-3}$\,m$^3$]}, point meta=rawy,
+    legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
+    nodes near coords, every node near coord/.append style={font=\tiny}]
+    \addplot[fill=tTwo!50, draw=none] coordinates {(empty mug,22.8) (pitcher,21.9) (full mug,24.3)};
+    \addplot[fill=tTwo,    draw=none] coordinates {(empty mug,68.7) (pitcher,28.8) (full mug,61.0)};
+    \addlegendimage{tOne, thick, dashed}
+    \draw[tOne, thick, dashed] (axis cs:empty mug,1) -- (axis cs:full mug,1);
+    \legend{minimum, median, warning threshold}
+    \end{axis}
+    \end{tikzpicture}
+    \caption{Manipulability while holding an object (Trial~2). The minimum stays more than twenty times
+    above the kinematics node's $10^{-3}$\,m$^3$ warning threshold, so wrist tracking error is not a
+    conditioning problem.}
+    \label{fig:app_manip}
+\end{figure}
+
 \textbf{Estimators.} The wrist estimate stays within 2\,g of the truth; the scale is exact until liquid
 spills (it reported 33\,g left in a pitcher holding 3\,g in Trial~1); the arm-torque estimate is biased
 low by 51--56\,g when full and 14--16\,g when nearly empty (Fig.~\ref{fig:app_est}), but is the only one that
 also gives the centre of mass.
 
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}
+    \begin{axis}[rbe, ybar, width=\columnwidth, height=5cm, bar width=7pt, ymin=-65, ymax=45,
+    symbolic x coords={T1 before, T1 after, T2 before, T2 after}, xtick=data,
+    ylabel={Error vs.\ truth [g]}, enlarge x limits=0.15,
+    legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
+    extra y ticks=0, extra y tick labels={}, extra y tick style={grid=major, grid style={black, thin}},
+    point meta=rawy, nodes near coords, every node near coord/.append style={font=\tiny}]
+    \addplot[fill=tOne!80, draw=none]   coordinates {(T1 before,-56) (T1 after,-16) (T2 before,-51) (T2 after,-14)};
+    \addplot[fill=tTwo!70, draw=none]   coordinates {(T1 before,-2) (T1 after,-1) (T2 before,-2) (T2 after,-1)};
+    \addplot[fill=tThree, draw=none]    coordinates {(T1 before,0) (T1 after,30) (T2 before,0) (T2 after,0)};
+    \legend{Arm torques, Wrist F/T, Scale}
+    \end{axis}
+    \end{tikzpicture}
+    \caption{Error of the three liquid-remaining estimates before and after the pour. The wrist
+    stays within 2\,g; the scale is exact until liquid is spilled (T1 after); the arm-torque estimate is
+    biased low, most when the pitcher is full.}
+    \label{fig:app_est}
+\end{figure}
+
 \textbf{Localization.} The camera localized the mug to 6.8\,mm and $-3.7^\circ$ and the pitcher to 2.8\,mm
 and $-11.0^\circ$, enough for every grasp.
 
-
-\begin{figure}[H]
-\centering
-\begin{tikzpicture}
-\begin{axis}[rbe, ybar, width=\columnwidth, height=5cm, bar width=7pt, ymin=-65, ymax=45,
-  symbolic x coords={T1 before, T1 after, T2 before, T2 after}, xtick=data,
-  ylabel={Error vs.\ truth [g]}, enlarge x limits=0.15,
-  legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
-  extra y ticks=0, extra y tick labels={}, extra y tick style={grid=major, grid style={black, thin}},
-  point meta=rawy, nodes near coords, every node near coord/.append style={font=\tiny}]
-  \addplot[fill=tOne!80, draw=none]   coordinates {(T1 before,-56) (T1 after,-16) (T2 before,-51) (T2 after,-14)};
-  \addplot[fill=tTwo!70, draw=none]   coordinates {(T1 before,-2) (T1 after,-1) (T2 before,-2) (T2 after,-1)};
-  \addplot[fill=tThree, draw=none]    coordinates {(T1 before,0) (T1 after,30) (T2 before,0) (T2 after,0)};
-  \legend{Arm torques, Wrist F/T, Scale}
-\end{axis}
-\end{tikzpicture}
-\caption{Error of the three liquid-remaining estimates before and after the pour. The wrist
- stays within 2\,g; the scale is exact until liquid is spilled (T1 after); the arm-torque estimate is
- biased low, most when the pitcher is full.}
-\label{fig:app_est}
-\end{figure}
-
-\begin{figure}[H]
-\centering
-\begin{tikzpicture}
-\begin{axis}[rbe, ybar, width=\columnwidth, height=4.8cm, bar width=12pt, ymode=log, ymin=0.5, ymax=200,
-  symbolic x coords={empty mug, pitcher, full mug}, xtick=data, enlarge x limits=0.25,
-  ylabel={$w$ [$10^{-3}$\,m$^3$]}, point meta=rawy,
-  legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\scriptsize, draw=none},
-  nodes near coords, every node near coord/.append style={font=\tiny}]
-  \addplot[fill=tTwo!50, draw=none] coordinates {(empty mug,22.8) (pitcher,21.9) (full mug,24.3)};
-  \addplot[fill=tTwo,    draw=none] coordinates {(empty mug,68.7) (pitcher,28.8) (full mug,61.0)};
-  \addlegendimage{tOne, thick, dashed}
-  \draw[tOne, thick, dashed] (axis cs:empty mug,1) -- (axis cs:full mug,1);
-  \legend{minimum, median, warning threshold}
-\end{axis}
-\end{tikzpicture}
-\caption{Manipulability while holding an object (Trial~2). The minimum stays more than twenty times
- above the kinematics node's $10^{-3}$\,m$^3$ warning threshold, so wrist tracking error is not a
- conditioning problem.}
-\label{fig:app_manip}
-\end{figure}
 \section{Conclusion}
 \label{sec:conclusion}
 We built a simulated UR5 barista that picks, places, pours and serves, with a time-varying-payload
@@ -554,20 +567,28 @@ estimate for acceleration, and repeat the trials over more runs and on hardware.
 \appendices
 \section{Contributions}
 \textbf{Soumaya El Mansouri.}
-% TODO(Soumaya): add contributions
+\begin{itemize}
+    \item Set up the ROS~2 workspace and Gazebo simulation, including the cafe scene,
+          ROS--Gazebo bridge, and full-task launch configuration.
+    \item Implemented the task sequencing node and pick-and-place motion planner.
+    \item Integrated detachable-joint grasping and the pour motion into the full task sequence.
+    \item Testing and debugging for the controller and task implementations.
+\end{itemize}
 
 \textbf{Jingxuan Yang.}
 % TODO(Jingxuan): add contributions
 
-\textbf{Tracy Yang.} Closed-form inverse kinematics, manipulability and singularity analysis, the
-kinematics node, and the consolidated \texttt{kinematics.py} with its tests. Dynamic model with a
-time-varying payload (\texttt{dynamics.py}, \texttt{payload.py}) and the payload estimator.
-Computed-torque controller and quintic reference trajectories. Simulated wrist F/T sensor, scale
-and overhead camera. Liquid simulation, the three liquid estimators, pour planning about the spout
-lip, and the RGB-D object localization. Full-task data collection and the wrist-vs.-scale analysis
-of Section~\ref{sec:results}. Writing: related work, the kinematic and dynamic model sections, and
-the computed-torque, sensing, liquid, pour and localization methodology and the results sections of
-this report.
+\textbf{Tracy Yang.} 
+\begin{itemize}
+    \item Derived closed-form inverse kinematics, manipulability and singularity analysis, and implemented the kinematics node.
+    \item Implemented the consolidated \texttt{kinematics.py} with its tests
+    \item Derived the dynamic model with a time-varying payload (\texttt{dynamics.py}, \texttt{payload.py}) and implemented the payload estimator.
+    \item Implemented the computed-torque controller and quintic reference trajectories.
+    \item Implemented the simulated wrist F/T sensor, scale and overhead camera.
+    \item Implemented the liquid simulation, the three liquid estimators, pour planning about the spout lip, and the RGB-D object localization.
+    \item Implemented the full-task data collection and the wrist-vs.-scale analysis of Section~\ref{sec:results}.
+    \item Wrote the related work, the kinematic and dynamic model sections, and the computed-torque, sensing, liquid, pour and localization methodology and the results sections of this report.
+\end{itemize}
 
 \section{Use of AI Tools}
 \label{app:ai}
