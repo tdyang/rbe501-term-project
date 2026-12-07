@@ -299,9 +299,53 @@ Appendix~\ref{app:liq}.
 \label{sec:control}
 %==========================================================
 \subsection{Cartesian Velocity Controller}
-This was the first controller integrated: proportional feedback on tool position gives a Cartesian
-velocity, mapped to joint velocities by damped least squares on the translational Jacobian. The
-full-task trials use the computed-torque controller below, so it is not evaluated here.
+The Cartesian velocity controller was the first control approach
+implemented in this project. Initially, proportional feedback on the
+tool position was used to generate a desired Cartesian velocity, which
+was mapped to joint velocities through damped least squares on the
+translational Jacobian:
+\begin{equation}
+    \mathbf{v}_d = K_c(\mathbf{p}_d-\mathbf{p}),
+\end{equation}
+\begin{equation}
+    \dot{\mathbf{q}}_{\mathrm{cmd}} =
+    J_v^T(J_vJ_v^T+\lambda^2 I)^{-1}\mathbf{v}_d.
+\end{equation}
+This method improves numerical stability near singular configurations.
+
+The controller was subsequently extended with orientation-aware
+trajectory planning and joint-space tracking. Multiple inverse
+kinematics solutions were evaluated under joint position, velocity,
+acceleration and workspace height constraints. Quintic polynomial
+trajectories were generated for feasible candidates, and the candidate
+with the shortest planned duration was selected. A two-stage grasp
+approach was implemented, consisting of joint-space motion to a
+pre-grasp pose followed by a linear Cartesian approach to the target.
+
+The planned trajectory was tracked using joint velocity feedforward
+and proportional position feedback:
+\begin{equation}
+    \dot{\mathbf{q}}_{\mathrm{cmd}} =
+    \dot{\mathbf{q}}_d + K_v(\mathbf{q}_d-\mathbf{q}).
+\end{equation}
+The resulting joint velocity commands were constrained by joint
+velocity, acceleration and Cartesian velocity limits before being
+sent through \texttt{ros2\_control}.
+
+In preliminary no-payload experiments, both the Cartesian velocity
+controller and the computed-torque controller followed the same
+planned trajectory and target pose. The Cartesian controller achieved
+a final end-effector position error of 0.181~mm, while the
+computed-torque controller achieved 0.027~mm, corresponding to
+an approximately 85\% reduction in final position error. Both
+controllers maintained submillimeter deviations during the final
+linear approach.
+
+Based on the observed positioning accuracy and the need to explicitly
+account for changes in payload mass and center of mass during pouring,
+further development of the Cartesian controller was discontinued
+before introducing payload compensation. The computed-torque
+controller was therefore adopted for the full pick-and-pour task.
 
 \subsection{Computed-Torque Control}
 \label{sec:ctc}
@@ -576,7 +620,15 @@ estimate for acceleration, and repeat the trials over more runs and on hardware.
 \end{itemize}
 
 \textbf{Jingxuan Yang.}
-% TODO(Jingxuan): add contributions
+\begin{itemize}
+    \item Derived and implemented the forward kinematics and
+          geometric Jacobian of the UR5 manipulator.
+    \item Developed the Cartesian velocity controller, including
+          damped least-squares control and joint-space trajectory
+          tracking.
+    \item Analysed trajectory and positioning accuracy and
+          generated experimental figures.
+\end{itemize}
 
 \textbf{Tracy Yang.} 
 \begin{itemize}
